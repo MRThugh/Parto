@@ -46,6 +46,11 @@ from .planner import ActionPlanner
 from .validator import PermissionValidator
 from .executor import ExecutionAdapter
 from .verifier import ResultVerifier
+from .persistence import (
+    CONVERSATION_SCHEMA_VERSION,
+    ConversationRepository,
+    JsonConversationRepository,
+)
 from .conversation import ConversationManager, PreparedTurn
 
 __all__ = [
@@ -89,6 +94,9 @@ __all__ = [
     "PermissionValidator",
     "ExecutionAdapter",
     "ResultVerifier",
+    "CONVERSATION_SCHEMA_VERSION",
+    "ConversationRepository",
+    "JsonConversationRepository",
     "ConversationManager",
     "PreparedTurn",
 ]

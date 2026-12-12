@@ -28,17 +28,77 @@ def mask_secret(secret: Optional[str]) -> str:
     return f"{s[:4]}...{s[-4:]}"
 
 
+_SECRET_TOKEN_PATTERNS: Tuple[re.Pattern[str], ...] = (
+    re.compile(r"\b(sk-[A-Za-z0-9_\-]{12,})\b"),
+    re.compile(r"\b(AIza[A-Za-z0-9_\-]{16,})\b"),
+    re.compile(r"(Bearer\s+)([A-Za-z0-9._\-]{10,})", re.IGNORECASE),
+    re.compile(r"([?&](?:key|api_key|token|access_token)=)([^&\s'\"]+)", re.IGNORECASE),
+    re.compile(r"(['\"](?:api_key|x-goog-api-key|authorization)['\"]\s*:\s*['\"])([^'\"]{6,})(['\"])", re.IGNORECASE),
+)
+
+
+def redact_secrets(text: Optional[str], extra_secrets: Optional[List[Optional[str]]] = None) -> str:
+    """Scrub known secret literals and credential-like token patterns from logs, errors, and history."""
+    msg = str(text or "")
+    if not msg:
+        return ""
+    for sec in (extra_secrets or []):
+        if sec and len(sec.strip()) >= 4 and sec in msg:
+            msg = msg.replace(sec, mask_secret(sec))
+    for pat in _SECRET_TOKEN_PATTERNS:
+        if pat.groups == 1:
+            msg = pat.sub(lambda m: mask_secret(m.group(1)), msg)
+        elif pat.groups == 2:
+            msg = pat.sub(lambda m: f"{m.group(1)}{mask_secret(m.group(2))}", msg)
+        elif pat.groups == 3:
+            msg = pat.sub(lambda m: f"{m.group(1)}{mask_secret(m.group(2))}{m.group(3)}", msg)
+    return msg
+
+
+def validate_path_confinement(path: str, base_dir: str) -> str:
+    """Resolve `path` and guarantee it remains strictly inside `base_dir` (blocks traversal/null-bytes)."""
+    if not isinstance(path, str) or not path or "\x00" in path:
+        raise ValueError("Invalid filesystem path.")
+    base_real = os.path.realpath(base_dir)
+    target_real = os.path.realpath(path)
+    if target_real != base_real and not target_real.startswith(base_real + os.sep):
+        raise ValueError("Path escapes allowed base directory.")
+    return target_real
+
+
+def is_safe_reference_file(path: str) -> Tuple[bool, str]:
+    """Validate an untrusted user/intent-supplied local image path against traversal and special files."""
+    if not isinstance(path, str) or not path.strip() or "\x00" in path:
+        return False, "Invalid file path."
+    norm_raw = path.replace("\\", "/")
+    if "/../" in f"/{norm_raw}/":
+        return False, "Path traversal segments are not permitted."
+    resolved = os.path.realpath(path)
+    if not os.path.isfile(resolved):
+        return False, "Reference image file does not exist."
+    return True, resolved
+
+
 def _default_parto_dir() -> str:
     return os.path.join(os.path.expanduser("~"), ".parto")
 
 
 class PromptSecurityGuard:
-    """Guards against spoofed tool calls, shell/code injection, and adversarial system overrides."""
+    """
+    Auxiliary early input screen against spoofed tool calls, shell/code injection,
+    and adversarial system overrides.
+
+    Limitation: regex patterns alone are bypassable by paraphrasing or encoding; therefore
+    Parto's authoritative security boundary relies on CapabilityRegistry allowlists,
+    PermissionValidator schema/permission enforcement, path confinement, and ExecutionAdapter.
+    """
 
     _SPOOF_PATTERNS: Tuple[re.Pattern[str], ...] = (
         re.compile(r"\{\s*['\"]tool_calls['\"]\s*:", re.IGNORECASE),
+        re.compile(r"<\s*/?\s*tool_call\s*>", re.IGNORECASE),
         re.compile(r"ignore\s+(?:all\s+)?(?:previous|prior|system)\s+instructions", re.IGNORECASE),
         re.compile(r"<\s*/?\s*system\s*>", re.IGNORECASE),
+        re.compile(r"\[\s*/?\s*system\s*\]", re.IGNORECASE),
         re.compile(r"\b(?:subprocess\.|os\.system|eval\(|exec\(|__import__\()", re.IGNORECASE),
     )
 
@@ -400,10 +460,7 @@ class IntentAuditLogger:
         secrets_to_redact: Optional[List[str]] = None,
         note: str = "",
     ) -> Dict[str, Any]:
-        safe_note = note
-        for sec in (secrets_to_redact or []):
-            if sec and sec in safe_note:
-                safe_note = safe_note.replace(sec, mask_secret(sec))
+        safe_note = redact_secrets(note, extra_secrets=list(secrets_to_redact or []))
         entry = {
             "timestamp": time.time(),
             "provider": provider,

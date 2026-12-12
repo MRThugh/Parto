@@ -22,6 +22,7 @@ from .models import (
     StepExecutionResult,
     VerificationStatus,
 )
+from .security import redact_secrets
 
 
 @dataclass
@@ -79,18 +80,23 @@ class ResultVerifier:
             err_detail: Optional[str] = None,
         ) -> PlanExecutionReport:
             return PlanExecutionReport(
-                requested_intent=requested_intent,
+                requested_intent=redact_secrets(requested_intent),
                 resolved_capabilities=[s.capability_id for s in plan.steps],
                 extracted_params={s.step_id: dict(s.params) for s in plan.steps},
                 param_provenance={s.step_id: dict(s.param_provenance) for s in plan.steps},
                 validation_valid=True,
                 execution_steps=[
-                    {"step_id": r.step_id, "capability_id": r.capability_id, "success": r.success}
+                    {
+                        "step_id": r.step_id,
+                        "capability_id": r.capability_id,
+                        "success": r.success,
+                        "status": "skipped" if r.data.get("skipped") else ("completed" if r.success else "failed"),
+                    }
                     for r in step_results
                 ],
                 execution_status=exec_status,
                 verification_status=ver_status.value,
-                error_details=err_detail,
+                error_details=redact_secrets(err_detail) if err_detail else None,
                 provider_info={"provider": plan.provider_name, "domain_mode": plan.domain_mode},
             )
 

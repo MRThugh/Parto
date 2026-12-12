@@ -21,7 +21,7 @@ from .models import (
 )
 from .planner import MAX_PLAN_STEPS, ActionPlanner
 from .registry import CapabilityRegistry, get_capability_registry
-from .security import PromptSecurityGuard
+from .security import PromptSecurityGuard, is_safe_reference_file
 
 _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$")
 
@@ -65,14 +65,16 @@ class PermissionValidator:
                 errors_fa=[f"تعداد مراحل برنامه اجرا از سقف مجاز ({MAX_PLAN_STEPS}) بیشتر است."],
             )
 
-        if ActionPlanner.has_cycle(plan.steps):
+        try:
+            ordered_steps = ActionPlanner.topological_sort(plan.steps)
+        except ValueError:
             return ValidationResult(
                 valid=False,
                 errors_en=["Execution plan dependency graph contains a cycle or invalid dependency."],
                 errors_fa=["ساختار وابستگی مراحل برنامه نامعتبر یا دارای چرخه است."],
             )
 
-        # Virtual document state across sequential steps in a multi-step plan
+        # Virtual document state across sequential steps in topological order
         v_has_doc = bool(document is not None and getattr(document, "has_image", False))
         v_w = int(getattr(document, "width", 0)) if v_has_doc else 0
         v_h = int(getattr(document, "height", 0)) if v_has_doc else 0
@@ -83,7 +85,7 @@ class PermissionValidator:
         v_can_undo = bool(getattr(history, "can_undo", False)) if history else False
         v_can_redo = bool(getattr(history, "can_redo", False)) if history else False
 
-        for step in plan.steps:
+        for step in ordered_steps:
             cap = self.registry.get(step.capability_id)
             if cap is None:
                 errors_en.append(f"Unregistered capability '{step.capability_id}' is not allowed.")
@@ -220,9 +222,32 @@ class PermissionValidator:
             elif cid == "cap.image.generate":
                 ref_path = step.params.get("reference_image_path")
                 if ref_path:
-                    if not isinstance(ref_path, str) or not os.path.isfile(ref_path):
-                        errors_en.append("Reference image file does not exist.")
-                        errors_fa.append("فایل تصویر مرجع یافت نشد.")
+                    if not isinstance(ref_path, str):
+                        errors_en.append("Reference image file path must be a string.")
+                        errors_fa.append("مسیر فایل تصویر مرجع باید متنی باشد.")
+                    else:
+                        ok_ref, ref_reason = is_safe_reference_file(ref_path)
+                        if not ok_ref:
+                            errors_en.append(ref_reason or "Reference image file path is missing or invalid.")
+                            errors_fa.append("مسیر فایل تصویر مرجع نامعتبر است یا یافت نشد.")
+
+            # Enforce explicit capability preconditions generically
+            for pre in cap.preconditions:
+                if pre == "has_selection":
+                    sel_ok = False
+                    if canvas is not None:
+                        sel_state = getattr(canvas, "selection_state", None)
+                        sel_obj = getattr(canvas, "selection", None)
+                        if sel_obj is not None and hasattr(sel_obj, "has_selection"):
+                            sel_ok = bool(sel_obj.has_selection())
+                        elif sel_state is not None:
+                            sel_ok = str(sel_state).lower() not in ("none", "deselect", "empty", "")
+                    if not sel_ok:
+                        errors_en.append(f"'{cap.title_en}' requires an active selection.")
+                        errors_fa.append(f"عملیات «{cap.title_fa}» نیازمند وجود محدوده انتخاب‌شده است.")
+                elif pre == "canvas_available" and canvas is None:
+                    errors_en.append(f"'{cap.title_en}' requires an active canvas viewport.")
+                    errors_fa.append(f"عملیات «{cap.title_fa}» نیازمند بوم فعال است.")
 
             # 5. Confirmation gate
             if (cap.requires_confirmation or cap.is_destructive) and perms.require_confirmation_for_destructive:

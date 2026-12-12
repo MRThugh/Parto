@@ -208,3 +208,15 @@ The Parto codebase demonstrates a clean, well-separated Architecture 2.0 core ac
 5. **Root cause:** Leftover `pytest.ini` alongside modern `pyproject.toml`.
 6. **Proposed solution:** Keep a single authoritative pytest configuration (consolidate options in `pyproject.toml` or ensure strict sync; verify `pytest` respects `testpaths = ["tests"]`, `pythonpath = ["."]`).
 7. **Verification method:** Run `python3.10 -m pytest` without `pytest.ini` ambiguity and verify full test collection and execution.
+
+---
+
+## Addendum — Agentic Assistant Stabilization & Security Hardening
+
+Subsequent hardening across `parto/intent/`, `parto/document/document.py`, `parto/workers/image_worker.py`, `parto/ui/panels/intent_chat.py`, `parto/ui/dialogs/ai_settings.py`, and `parto/resources/locales/` addressed the following architectural and security gaps:
+
+- **Conversation Persistence (`parto/intent/persistence.py`)**: Implemented `ConversationRepository` / `JsonConversationRepository` (schema v2 with v0/v1 migration, `RLock`, session path confinement, `mkstemp` + `fsync` + `os.replace`, `.bak` recovery, secret scrubbing) and wired full restart recovery plus Rename/Delete controls into `IntentChatDock`; fixed `ConversationManager.finalize_turn` so user-renamed session titles are preserved.
+- **DAG Planning & Partial Execution (`parto/intent/planner.py`, `validator.py`, `executor.py`, `verifier.py`)**: Upgraded to semantic DAG dependency edges, deterministic Kahn `topological_sort()`, cycle/dependency validation, non-transactional `PARTIAL` / `SKIPPED` branch propagation, and explicit `idempotency_key` deduplication.
+- **Image Pipeline Hardening (`parto/intent/image_gen/providers.py`, `parto/document/document.py`)**: Added zero-Pillow `validate_image_bytes` (PNG CRC32/IHDR/IDAT/zlib decompression, JPEG SOF, WEBP, MIME/dimension bomb limits), pure-Python `encode_solid_rgba_png`, `GeminiImagenProvider` inpaint rejection, and safe `image_or_color` kwarg handling in `Document.add_layer`.
+- **Worker & UI Lifecycle Watchdogs (`parto/workers/image_worker.py`, `intent_chat.py`, `ai_settings.py`)**: Added tracked worker sets, `task_key`/`_is_busy()` deduplication, `QTimer` timeout watchdogs, secret-redacted exception paths, and deterministic `closeEvent`/`shutdown` cleanup.
+- **Provider & Audit Security (`parto/intent/providers/openai_compatible.py`, `parto/intent/security.py`)**: Enforced endpoint control-char/`user:pass@` rejection, bounded response/error reads (`2 MB` / `64 KB`), strict `tool_calls` bounds (`_MAX_TOOL_CALLS = 12`), and unified `redact_secrets()` scrubbing across `IntentAuditLogger`, provider errors, and persisted sessions.

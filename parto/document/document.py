@@ -257,7 +257,8 @@ class Document(QObject):
         **kwargs,
     ) -> Layer:
         """Add new layer above current active layer."""
-        actual_image = image
+        kw_image = kwargs.pop("image_or_color", None)
+        actual_image = image if image is not None else kw_image
         actual_name = name
 
         for arg in (arg1, arg2):

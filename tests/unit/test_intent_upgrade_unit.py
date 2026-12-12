@@ -22,6 +22,7 @@ from unittest.mock import patch
 
 from parto.intent.clarification import UniversalClarificationEngine
 from parto.intent.context import ContextManager
+from parto.intent.executor import ExecutionAdapter
 from parto.intent.image_gen import (
     Automatic1111LocalProvider,
     GeminiImagenProvider,
@@ -31,7 +32,9 @@ from parto.intent.image_gen import (
     NullImageProvider,
     OpenAIImagesProvider,
     create_image_provider_from_preferences,
+    encode_solid_rgba_png,
     inspect_image_header,
+    validate_image_bytes,
 )
 from parto.intent.knowledge_base import IntentRule, get_knowledge_base
 from parto.intent.models import (
@@ -43,6 +46,7 @@ from parto.intent.models import (
     FormSubmission,
     LanguageCode,
     ParameterProvenance,
+    PlanExecutionStatus,
     PlanStep,
     RecognizedIntent,
     StepExecutionResult,
@@ -54,11 +58,7 @@ from parto.intent.registry import CapabilityRegistry
 from parto.intent.security import CredentialStore, ImageGenPreferences
 
 
-_VALID_1X1_PNG = (
-    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
-    b"\x08\x06\x00\x00\x00\x1f\x15c4\x00\x00\x00\rIDATx\x9cc```\x00\x00"
-    b"\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82"
-)
+_VALID_1X1_PNG = encode_solid_rgba_png(1, 1, (10, 20, 30, 255))
 
 
 def _mock_http_response(raw_bytes: bytes):
@@ -300,10 +300,83 @@ class TestContextRecognizerAndPlanner(unittest.TestCase):
             PlanStep("s2", "cap.filter.apply", {}, depends_on=["s1"]),
         ]
         self.assertTrue(planner.has_cycle(cycle_steps))
+        with self.assertRaises(ValueError):
+            planner.topological_sort(cycle_steps)
 
         too_many = [RecognizedIntent("cap.layer.create", {"name": f"L{i}"}) for i in range(MAX_PLAN_STEPS + 5)]
         bounded = planner.build_plan(too_many, ContextManager().build_context(None), LanguageCode.EN)
         self.assertLessEqual(len(bounded.steps), MAX_PLAN_STEPS)
+
+    def test_dag_semantic_dependencies_partial_failure_and_idempotency(self):
+        planner = ActionPlanner()
+        intents = [
+            RecognizedIntent("cap.layer.create", {"name": "FG"}),
+            RecognizedIntent("cap.layer.rename", {"new_name": "Hero"}),
+            RecognizedIntent("cap.layer.set_opacity", {"opacity": 0.5}),
+        ]
+        plan = planner.build_plan(intents, ContextManager().build_context(None), LanguageCode.EN)
+        # Rename and Set Opacity both depend on Create (step 0), NOT linearly chained s3 -> s2
+        self.assertEqual(plan.steps[0].depends_on, [])
+        self.assertEqual(plan.steps[1].depends_on, [plan.steps[0].step_id])
+        self.assertEqual(plan.steps[2].depends_on, [plan.steps[0].step_id])
+
+        # Non-transactional partial failure: if s2 fails, dependent s3 is SKIPPED, independent s4 executes!
+        reg = CapabilityRegistry()
+        executed = []
+        reg.register(
+            CapabilityDefinition("cap.test.ok1", "layer", "OK1", "خوب۱", "ok1"),
+            handler=lambda step, d, c, b: executed.append(step.step_id) or StepExecutionResult(step.step_id, step.capability_id, True, "ok", "خوب"),
+        )
+        reg.register(
+            CapabilityDefinition("cap.test.fail", "layer", "Fail", "خطا", "fail"),
+            handler=lambda step, d, c, b: StepExecutionResult(step.step_id, step.capability_id, False, "boom", "خطا"),
+        )
+        reg.register(
+            CapabilityDefinition("cap.test.dep", "layer", "Dep", "وابسته", "dep"),
+            handler=lambda step, d, c, b: executed.append(step.step_id) or StepExecutionResult(step.step_id, step.capability_id, True, "ok", "خوب"),
+        )
+        reg.register(
+            CapabilityDefinition("cap.test.indep", "layer", "Indep", "مستقل", "indep"),
+            handler=lambda step, d, c, b: executed.append(step.step_id) or StepExecutionResult(step.step_id, step.capability_id, True, "ok", "خوب"),
+        )
+        dag_plan = ExecutionPlan(
+            use_transaction=False,
+            steps=[
+                PlanStep("s1", "cap.test.ok1", {}),
+                PlanStep("s2", "cap.test.fail", {}, depends_on=["s1"]),
+                PlanStep("s3", "cap.test.dep", {}, depends_on=["s2"]),
+                PlanStep("s4", "cap.test.indep", {}, depends_on=["s1"]),
+            ],
+        )
+        executor = ExecutionAdapter(reg)
+        dummy_doc = object()
+        results, rolled_back, err_en, err_fa = executor.execute_plan(dag_plan, document=dummy_doc)
+        self.assertFalse(rolled_back)
+        self.assertEqual(dag_plan.status, PlanExecutionStatus.PARTIAL)
+        self.assertIn("s1", executed)
+        self.assertIn("s4", executed)
+        self.assertNotIn("s3", executed)
+        by_id = {r.step_id: r for r in results}
+        self.assertTrue(by_id["s3"].data.get("skipped"))
+
+        # Idempotency cache deduplicates ONLY when explicit idempotency_key is provided
+        idem_calls = []
+        reg.register(
+            CapabilityDefinition("cap.test.idem", "layer", "Idem", "تکرارپذیر", "idem"),
+            handler=lambda step, d, c, b: idem_calls.append(step.step_id) or StepExecutionResult(step.step_id, step.capability_id, True, "ok", "خوب"),
+        )
+        p_idem1 = ExecutionPlan(steps=[PlanStep("x1", "cap.test.idem", {}, idempotency_key="unique-op-42")])
+        p_idem2 = ExecutionPlan(steps=[PlanStep("x1", "cap.test.idem", {}, idempotency_key="unique-op-42")])
+        executor.execute_plan(p_idem1, document=dummy_doc)
+        executor.execute_plan(p_idem2, document=dummy_doc)
+        self.assertEqual(len(idem_calls), 1)
+
+        # Without idempotency_key, repeating the same capability runs every time
+        p_rep1 = ExecutionPlan(steps=[PlanStep("y1", "cap.test.idem", {})])
+        p_rep2 = ExecutionPlan(steps=[PlanStep("y1", "cap.test.idem", {})])
+        executor.execute_plan(p_rep1, document=dummy_doc)
+        executor.execute_plan(p_rep2, document=dummy_doc)
+        self.assertEqual(len(idem_calls), 3)
 
 
 class TestImageGenerationProvidersAndWorkflow(unittest.TestCase):
@@ -312,6 +385,23 @@ class TestImageGenerationProvidersAndWorkflow(unittest.TestCase):
         self.assertEqual((fmt, w, h), ("png", 1, 1))
         with self.assertRaises(ValueError):
             inspect_image_header(b"<html>not an image</html>")
+
+        # Corrupt CRC in PNG must be rejected by structural validator
+        corrupt_crc = bytearray(_VALID_1X1_PNG)
+        corrupt_crc[29] ^= 0xFF
+        with self.assertRaises(ValueError):
+            validate_image_bytes(bytes(corrupt_crc))
+
+        # Decompression / dimension bomb rejection
+        huge_ihdr = bytearray(_VALID_1X1_PNG)
+        huge_ihdr[16:20] = (99999).to_bytes(4, "big")
+        with self.assertRaises(ValueError):
+            validate_image_bytes(bytes(huge_ihdr))
+
+        # MIME mismatch rejection
+        with self.assertRaises(ValueError) as ctx_mime:
+            validate_image_bytes(_VALID_1X1_PNG, expected_mime="image/jpeg")
+        self.assertIn("mismatch", str(ctx_mime.exception).lower())
 
         null_p = NullImageProvider()
         res = null_p.generate_image(ImageGenRequest(prompt="test"))
@@ -389,6 +479,24 @@ class TestImageGenerationProvidersAndWorkflow(unittest.TestCase):
             self.assertTrue(wf.reject_preview(art.preview_id))
             self.assertFalse(os.path.exists(saved_path))
             wf.cleanup_temp_files()
+
+            # GeminiImagenProvider does not support inpainting -> workflow must reject cleanly
+            class _OpenDoc:
+                has_image = True
+                width = 1
+                height = 1
+                active_layer = None
+                png_bytes = _VALID_1X1_PNG
+
+            gm_only = GeminiImagenProvider(
+                endpoint_url="https://generativelanguage.googleapis.com/v1beta",
+                model="imagen-3.0-generate-002",
+                credential_store=creds,
+            )
+            wf_gm = ImageWorkflowCoordinator(provider=gm_only)
+            art_inpaint, err_inpaint, _, _ = wf_gm.run_inpaint({"prompt": "fix"}, document=_OpenDoc())
+            self.assertIsNone(art_inpaint)
+            self.assertIn("does not support", (err_inpaint or "").lower())
 
 
 if __name__ == "__main__":

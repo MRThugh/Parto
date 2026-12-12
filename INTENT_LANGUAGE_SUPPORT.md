@@ -67,5 +67,6 @@ Before classification runs, `InputNormalizer` executes modular bilingual normali
 - **Universal Clarification Engine (`parto/intent/clarification.py`)**:
   - When required parameters are missing or ambiguous (e.g. `"resize width to 640"` missing `height`, `"opacity"` missing `opacity`, or `"create image"` missing `prompt`), Parto builds a single inline `ClarificationForm` showing **only** unresolved fields, preserving already-supplied parameters (`ParameterProvenance.USER`) and exposing source badges (`user`, `context`, `default`, `form`).
   - Users can reply either by submitting the inline interactive form (`submit_clarification_form`) or via free-text follow-up (`"40%"`, `"پس‌زمینه"`).
-- **Session Control (`parto/intent/conversation.py`)**:
-  - Multi-session management (`create_session`, `switch_session`, `delete_session`) preserves independent message history and context snapshots per session, and `edit_and_rerun(message_index, new_text, ...)` lets users revise an earlier turn and re-execute cleanly.
+- **Session Control & Disk Persistence (`parto/intent/conversation.py`, `parto/intent/persistence.py`)**:
+  - Multi-session management (`create_session`, `switch_session`, `rename_session`, `delete_session`) persists full conversation history, context snapshots, pending confirmation plans, active `ClarificationForm` state, and staged preview metadata cleanly via `JsonConversationRepository` (schema v2 with v0/v1 migration, atomic replace, `.bak` recovery, and secret scrubbing), preserving unfinished clarifications across application restarts.
+  - `edit_and_rerun(message_index, new_text, ...)` lets users revise an earlier turn and re-execute cleanly.

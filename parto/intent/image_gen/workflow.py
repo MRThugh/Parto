@@ -2,13 +2,14 @@
 """
 Parto Image Generation Infrastructure — Create, Edit & Inpaint Workflow Coordinator
 Manages non-destructive generation previews, temp artifact lifecycle & cleanup,
-source document/mask PNG extraction, and Architecture 2.0 History-tracked import
-into Parto (as a New Layer or a New Document).
+structural image/MIME/memory validation, source document/mask PNG extraction,
+and Architecture 2.0 History-tracked import into Parto.
 Author: Ali Kamrani (MRThugh)
 """
 
 from __future__ import annotations
 import io
+import mimetypes
 import os
 import tempfile
 import threading
@@ -16,6 +17,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import uuid
 
 from ..models import ImagePreviewArtifact
+from ..security import is_safe_reference_file
 from .base import ImageGenerationProvider
 from .models import (
     ImageEditRequest,
@@ -25,7 +27,14 @@ from .models import (
     ImportTarget,
     ProgressCallback,
 )
-from .providers import NullImageProvider, inspect_image_header
+from .providers import (
+    ALLOWED_IMAGE_MIMES,
+    MAX_IMAGE_BYTES,
+    MAX_IMAGE_PIXELS,
+    NullImageProvider,
+    encode_solid_rgba_png,
+    validate_image_bytes,
+)
 
 MAX_IMPORT_DIMENSION = 4096
 
@@ -37,41 +46,59 @@ class ImageWorkflowCoordinator:
         self.provider: ImageGenerationProvider = provider or NullImageProvider()
         self._previews: Dict[str, ImagePreviewArtifact] = {}
         self._temp_files: List[str] = []
+        self._lock = threading.RLock()
 
     def set_provider(self, provider: Optional[ImageGenerationProvider]) -> None:
         self.provider = provider or NullImageProvider()
 
     def get_preview(self, preview_id: str) -> Optional[ImagePreviewArtifact]:
-        return self._previews.get(preview_id)
+        with self._lock:
+            return self._previews.get(preview_id)
+
+    def register_preview(self, artifact: ImagePreviewArtifact) -> None:
+        with self._lock:
+            self._previews[artifact.preview_id] = artifact
+            if artifact.temp_path and artifact.temp_path not in self._temp_files:
+                self._temp_files.append(artifact.temp_path)
 
     def cleanup_temp_files(self) -> None:
-        for path in list(self._temp_files):
-            try:
-                if path and os.path.exists(path):
-                    os.remove(path)
-            except OSError:
-                pass
-        self._temp_files.clear()
+        with self._lock:
+            for path in list(self._temp_files):
+                try:
+                    if path and os.path.exists(path):
+                        os.remove(path)
+                except OSError:
+                    pass
+            self._temp_files.clear()
 
     def reject_preview(self, preview_id: str) -> bool:
-        art = self._previews.get(preview_id)
-        if art is None:
-            return False
-        art.rejected = True
-        if art.temp_path and os.path.exists(art.temp_path):
-            try:
-                os.remove(art.temp_path)
-            except OSError:
-                pass
-            art.temp_path = None
-        return True
+        with self._lock:
+            art = self._previews.get(preview_id)
+            if art is None:
+                return False
+            art.rejected = True
+            if art.temp_path and os.path.exists(art.temp_path):
+                try:
+                    os.remove(art.temp_path)
+                except OSError:
+                    pass
+                if art.temp_path in self._temp_files:
+                    self._temp_files.remove(art.temp_path)
+                art.temp_path = None
+            return True
 
     def _persist_temp_preview(self, image_bytes: bytes, ext: str = "png") -> Optional[str]:
+        safe_ext = ext if ext in ("png", "jpeg", "jpg", "webp") else "png"
         try:
-            fd, path = tempfile.mkstemp(prefix="parto_preview_", suffix=f".{ext}")
+            fd, path = tempfile.mkstemp(prefix="parto_preview_", suffix=f".{safe_ext}")
+            try:
+                os.chmod(path, 0o600)
+            except OSError:
+                pass
             with os.fdopen(fd, "wb") as fh:
                 fh.write(image_bytes)
-            self._temp_files.append(path)
+            with self._lock:
+                self._temp_files.append(path)
             return path
         except OSError:
             return None
@@ -83,13 +110,28 @@ class ImageWorkflowCoordinator:
         cancel_event: Optional[threading.Event] = None,
         progress_cb: Optional[ProgressCallback] = None,
     ) -> Tuple[Optional[ImagePreviewArtifact], Optional[str], Optional[str], bool]:
+        if cancel_event is not None and cancel_event.is_set():
+            return None, "Cancelled.", "لغو شد.", True
+
         prompt = str(params.get("prompt") or "").strip()
         if not prompt:
             return None, "Image prompt is empty.", "توضیح تصویر خالی است.", False
 
+        caps = self.provider.get_capabilities()
+        if self.provider.provider_id != "none" and not caps.supports_create:
+            return (
+                None,
+                f"Provider '{self.provider.provider_id}' does not support image generation.",
+                f"سرویس «{self.provider.provider_id}» از تولید تصویر پشتیبانی نمی‌کند.",
+                False,
+            )
+
         aspect_ratio = str(params.get("aspect_ratio") or "1:1")
         style = str(params.get("style") or "natural")
-        target_mode = str(params.get("target_mode") or ("new_layer" if document and getattr(document, "has_image", False) else "new_document"))
+        target_mode = str(
+            params.get("target_mode")
+            or ("new_layer" if document and getattr(document, "has_image", False) else "new_document")
+        )
         res_str = str(params.get("resolution") or "1024x1024")
         w, h = 1024, 1024
         if "x" in res_str:
@@ -101,9 +143,37 @@ class ImageWorkflowCoordinator:
 
         ref_bytes: Optional[bytes] = None
         ref_path = params.get("reference_image_path")
-        if ref_path and isinstance(ref_path, str) and os.path.isfile(ref_path):
-            with open(ref_path, "rb") as fh:
-                ref_bytes = fh.read(10 * 1024 * 1024)
+        if ref_path:
+            if not isinstance(ref_path, str):
+                return None, "Invalid reference image path.", "مسیر تصویر مرجع نامعتبر است.", False
+            ok_ref, ref_resolved_or_err = is_safe_reference_file(ref_path)
+            if not ok_ref:
+                return None, ref_resolved_or_err, "فایل تصویر مرجع معتبر نیست یا یافت نشد.", False
+            try:
+                fsize = os.path.getsize(ref_resolved_or_err)
+                if fsize <= 0 or fsize > MAX_IMAGE_BYTES:
+                    return (
+                        None,
+                        f"Reference image size must be between 1 byte and {MAX_IMAGE_BYTES // (1024 * 1024)} MB.",
+                        "حجم فایل تصویر مرجع خارج از محدوده مجاز است.",
+                        False,
+                    )
+                with open(ref_resolved_or_err, "rb") as fh:
+                    ref_bytes = fh.read(MAX_IMAGE_BYTES + 1)
+                guessed_mime, _ = mimetypes.guess_type(ref_resolved_or_err)
+                expected_mime = guessed_mime if guessed_mime in ALLOWED_IMAGE_MIMES else None
+                validate_image_bytes(
+                    ref_bytes,
+                    expected_mime=expected_mime,
+                    max_bytes=MAX_IMAGE_BYTES,
+                    max_width=MAX_IMPORT_DIMENSION,
+                    max_height=MAX_IMPORT_DIMENSION,
+                    max_pixels=MAX_IMAGE_PIXELS,
+                )
+            except ValueError as exc:
+                return None, f"Invalid reference image: {exc}", f"تصویر مرجع نامعتبر است: {exc}", False
+            except OSError as exc:
+                return None, f"Cannot read reference image: {exc}", f"خطا در خواندن تصویر مرجع: {exc}", False
 
         req = ImageGenRequest(
             prompt=prompt,
@@ -132,11 +202,23 @@ class ImageWorkflowCoordinator:
         cancel_event: Optional[threading.Event] = None,
         progress_cb: Optional[ProgressCallback] = None,
     ) -> Tuple[Optional[ImagePreviewArtifact], Optional[str], Optional[str], bool]:
+        if cancel_event is not None and cancel_event.is_set():
+            return None, "Cancelled.", "لغو شد.", True
+
         prompt = str(params.get("prompt") or "").strip()
         if not prompt:
             return None, "Edit instruction is empty.", "دستور ویرایش خالی است.", False
         if document is None or not getattr(document, "has_image", False):
             return None, "An open document image is required for image editing.", "برای ویرایش تصویر باید یک سند باز باشد.", False
+
+        caps = self.provider.get_capabilities()
+        if self.provider.provider_id != "none" and not caps.supports_edit:
+            return (
+                None,
+                f"Provider '{self.provider.provider_id}' does not support prompt-based image editing.",
+                f"سرویس «{self.provider.provider_id}» از ویرایش تصویر پشتیبانی نمی‌کند.",
+                False,
+            )
 
         src_bytes, src_err_en, src_err_fa = self._export_document_png(document)
         if not src_bytes:
@@ -171,11 +253,23 @@ class ImageWorkflowCoordinator:
         cancel_event: Optional[threading.Event] = None,
         progress_cb: Optional[ProgressCallback] = None,
     ) -> Tuple[Optional[ImagePreviewArtifact], Optional[str], Optional[str], bool]:
+        if cancel_event is not None and cancel_event.is_set():
+            return None, "Cancelled.", "لغو شد.", True
+
         prompt = str(params.get("prompt") or "").strip()
         if not prompt:
             return None, "Inpaint prompt is empty.", "توضیح بازسازی خالی است.", False
         if document is None or not getattr(document, "has_image", False):
             return None, "An open document image is required for inpainting.", "برای بازسازی ناحیه انتخابی باید یک تصویر باز باشد.", False
+
+        caps = self.provider.get_capabilities()
+        if self.provider.provider_id != "none" and not caps.supports_inpaint:
+            return (
+                None,
+                f"Provider '{self.provider.provider_id}' does not support mask-based inpainting.",
+                f"سرویس «{self.provider.provider_id}» از بازسازی مبتنی بر ماسک پشتیبانی نمی‌کند.",
+                False,
+            )
 
         src_bytes, src_err_en, src_err_fa = self._export_document_png(document)
         if not src_bytes:
@@ -220,9 +314,15 @@ class ImageWorkflowCoordinator:
             return None, res.error_en or "Generation failed.", res.error_fa or "تولید تصویر ناموفق بود.", False
 
         try:
-            fmt, w, h = inspect_image_header(res.image_bytes)
+            fmt, w, h = validate_image_bytes(
+                res.image_bytes,
+                max_bytes=MAX_IMAGE_BYTES,
+                max_width=MAX_IMPORT_DIMENSION,
+                max_height=MAX_IMPORT_DIMENSION,
+                max_pixels=MAX_IMAGE_PIXELS,
+            )
         except ValueError as exc:
-            return None, str(exc), f"فرمت تصویر نامعتبر است: {exc}", False
+            return None, str(exc), f"فرمت یا ساختار تصویر نامعتبر است: {exc}", False
 
         if (w and w > MAX_IMPORT_DIMENSION) or (h and h > MAX_IMPORT_DIMENSION):
             return (
@@ -250,7 +350,8 @@ class ImageWorkflowCoordinator:
             used_mask=used_mask,
             recommended_target=recommended_target,
         )
-        self._previews[art.preview_id] = art
+        with self._lock:
+            self._previews[art.preview_id] = art
         return art, None, None, False
 
     def import_preview_into_document(
@@ -261,11 +362,23 @@ class ImageWorkflowCoordinator:
         layer_name: Optional[str] = None,
     ) -> Tuple[bool, str, str, Dict[str, Any]]:
         """Commit an approved ImagePreviewArtifact via Document / HistoryManager non-destructively."""
-        art = self._previews.get(preview_id)
+        with self._lock:
+            art = self._previews.get(preview_id)
         if art is None or art.rejected or not art.image_bytes:
             return False, "Preview artifact is missing or has been discarded.", "پیش‌نمایش تصویر یافت نشد یا حذف شده است.", {}
         if document is None:
             return False, "No document available for import.", "هیچ سندی برای ورود تصویر در دسترس نیست.", {}
+
+        try:
+            validate_image_bytes(
+                art.image_bytes,
+                max_bytes=MAX_IMAGE_BYTES,
+                max_width=MAX_IMPORT_DIMENSION,
+                max_height=MAX_IMPORT_DIMENSION,
+                max_pixels=MAX_IMAGE_PIXELS,
+            )
+        except ValueError as exc:
+            return False, f"Preview image failed integrity check: {exc}", f"بررسی سلامت تصویر پیش‌نمایش ناموفق بود: {exc}", {}
 
         mode = target_mode or art.recommended_target or ImportTarget.NEW_LAYER.value
         image_obj = self._decode_to_pil_or_bytes(art.image_bytes)
@@ -283,7 +396,7 @@ class ImageWorkflowCoordinator:
                 {"target_mode": "new_document", "width": w, "height": h},
             )
 
-        lay = document.add_layer(image_or_color=image_obj, name=chosen_name)
+        lay = document.add_layer(image=image_obj, name=chosen_name)
         art.accepted = True
         return (
             True,
@@ -313,6 +426,7 @@ class ImageWorkflowCoordinator:
             # Fallback if a mock/headless document exposes png bytes directly
             raw = getattr(document, "png_bytes", None)
             if isinstance(raw, bytes) and raw:
+                validate_image_bytes(raw)
                 return raw, "", ""
         except Exception as exc:
             return None, f"Failed to snapshot document image: {exc}", f"خطا در تهیه تصویر فعلی سند: {exc}"
@@ -325,8 +439,8 @@ class ImageWorkflowCoordinator:
             raw = canvas.export_selection_mask_png()
             if isinstance(raw, bytes) and raw:
                 return raw
-        w = max(1, int(getattr(document, "width", 512)))
-        h = max(1, int(getattr(document, "height", 512)))
+        w = max(1, min(MAX_IMPORT_DIMENSION, int(getattr(document, "width", 512))))
+        h = max(1, min(MAX_IMPORT_DIMENSION, int(getattr(document, "height", 512))))
         try:
             from PIL import Image  # type: ignore
 
@@ -335,9 +449,4 @@ class ImageWorkflowCoordinator:
             mask.save(buf, format="PNG")
             return buf.getvalue()
         except ImportError:
-            # Minimal valid 1x1 PNG header bytes fallback for headless test doubles
-            return (
-                b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
-                b"\x08\x06\x00\x00\x00\x1f\x15c4\x00\x00\x00\rIDATx\x9cc```\x00\x00"
-                b"\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82"
-            )
+            return encode_solid_rgba_png(1, 1, (0, 0, 0, 255))

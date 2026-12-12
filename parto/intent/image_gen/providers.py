@@ -10,6 +10,7 @@ Author: Ali Kamrani (MRThugh)
 
 from __future__ import annotations
 import base64
+import io
 import json
 import mimetypes
 import socket
@@ -21,8 +22,9 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 import uuid
+import zlib
 
-from ..security import CredentialStore, ImageGenPreferences, mask_secret
+from ..security import CredentialStore, ImageGenPreferences, mask_secret, redact_secrets
 from .base import ImageGenerationProvider
 from .models import (
     ImageEditRequest,
@@ -35,7 +37,10 @@ from .models import (
     ProgressCallback,
 )
 
-MAX_IMAGE_BYTES = 20 * 1024 * 1024  # 20 MB hard download safety cap
+MAX_IMAGE_BYTES = 20 * 1024 * 1024  # 20 MB hard download/import safety cap
+MAX_IMAGE_DIMENSION = 4096
+MAX_IMAGE_PIXELS = 32_000_000  # 32 MP decompression-bomb safety cap
+ALLOWED_IMAGE_MIMES = frozenset({"image/png", "image/jpeg", "image/jpg", "image/webp"})
 
 _IMAGE_PROVIDER_PRESETS: Dict[str, ImageGenProviderPreset] = {
     "none": ImageGenProviderPreset(
@@ -84,50 +89,257 @@ def get_image_gen_preset(provider_type: Optional[str]) -> ImageGenProviderPreset
     return _IMAGE_PROVIDER_PRESETS.get(key, _IMAGE_PROVIDER_PRESETS["openai_images"])
 
 
-def inspect_image_header(data: bytes) -> Tuple[str, int, int]:
-    """Pure-Python magic-byte & dimension check for PNG/JPEG/WEBP outputs."""
-    if not data or len(data) < 16:
+def encode_solid_rgba_png(width: int, height: int, rgba: Tuple[int, int, int, int] = (0, 0, 0, 255)) -> bytes:
+    """Create a valid, CRC32-verified, zlib-compressed RGBA PNG binary in pure Python."""
+    w = max(1, int(width))
+    h = max(1, int(height))
+    r, g, b, a = [max(0, min(255, int(c))) for c in rgba]
+    row = b"\x00" + bytes((r, g, b, a)) * w
+    raw_scanlines = row * h
+    compressed = zlib.compress(raw_scanlines, level=6)
+
+    def _chunk(ctype: bytes, cdata: bytes) -> bytes:
+        crc = zlib.crc32(ctype + cdata) & 0xFFFFFFFF
+        return struct.pack(">I", len(cdata)) + ctype + cdata + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", compressed) + _chunk(b"IEND", b"")
+
+
+def _validate_png_structure(
+    data: bytes,
+    max_width: int,
+    max_height: int,
+    max_pixels: int,
+) -> Tuple[int, int]:
+    if len(data) < 33:
+        raise ValueError("Truncated PNG payload.")
+    pos = 8
+    n = len(data)
+    w = 0
+    h = 0
+    bit_depth = 0
+    color_type = 0
+    saw_ihdr = False
+    saw_iend = False
+    idat_parts: List[bytes] = []
+
+    while pos < n:
+        if pos + 12 > n:
+            raise ValueError("Truncated PNG chunk header.")
+        length = struct.unpack(">I", data[pos:pos + 4])[0]
+        if pos + 12 + length > n:
+            raise ValueError("Truncated PNG chunk payload.")
+        ctype = data[pos + 4:pos + 8]
+        cdata = data[pos + 8:pos + 8 + length]
+        expected_crc = struct.unpack(">I", data[pos + 8 + length:pos + 12 + length])[0]
+        actual_crc = zlib.crc32(ctype + cdata) & 0xFFFFFFFF
+        if actual_crc != expected_crc:
+            raise ValueError(f"Corrupted PNG {ctype.decode('ascii', 'replace')} chunk CRC.")
+
+        if not saw_ihdr:
+            if ctype != b"IHDR" or length != 13:
+                raise ValueError("Invalid PNG: missing or malformed IHDR chunk.")
+            w, h, bit_depth, color_type, comp, filt, interlace = struct.unpack(">IIBBBBB", cdata)
+            if w <= 0 or h <= 0:
+                raise ValueError("Invalid PNG dimensions.")
+            if w > max_width or h > max_height or (w * h) > max_pixels:
+                raise ValueError(f"PNG dimensions ({w}x{h}) exceed safety limit.")
+            if comp != 0 or filt != 0 or interlace not in (0, 1):
+                raise ValueError("Unsupported PNG compression or filter method.")
+            if bit_depth not in (1, 2, 4, 8, 16) or color_type not in (0, 2, 3, 4, 6):
+                raise ValueError("Unsupported PNG color format.")
+            saw_ihdr = True
+        elif ctype == b"IDAT":
+            idat_parts.append(cdata)
+        elif ctype == b"IEND":
+            if length != 0:
+                raise ValueError("Invalid PNG IEND chunk.")
+            saw_iend = True
+            pos += 12 + length
+            break
+
+        pos += 12 + length
+
+    if not saw_ihdr or not idat_parts or not saw_iend:
+        raise ValueError("Incomplete PNG image (missing IHDR, IDAT, or IEND).")
+
+    # Bounded zlib decompression verify to detect corrupt streams & zip bombs
+    channels_map = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
+    bpp = max(1, (channels_map.get(color_type, 4) * max(8, bit_depth)) // 8)
+    max_raw_bytes = min(128 * 1024 * 1024, (w * bpp + 1) * h + 1024)
+    decomp = zlib.decompressobj()
+    try:
+        raw_pixels = decomp.decompress(b"".join(idat_parts), max_raw_bytes + 1)
+        if len(raw_pixels) > max_raw_bytes or not decomp.eof:
+            raise ValueError("PNG image stream exceeds decompressed safety cap or is truncated.")
+        tail = decomp.flush()
+        if len(raw_pixels) + len(tail) > max_raw_bytes:
+            raise ValueError("PNG image stream exceeds decompressed safety cap.")
+    except zlib.error as exc:
+        raise ValueError(f"Corrupted PNG image data: {exc}") from exc
+
+    return int(w), int(h)
+
+
+def _validate_jpeg_structure(
+    data: bytes,
+    max_width: int,
+    max_height: int,
+    max_pixels: int,
+) -> Tuple[int, int]:
+    n = len(data)
+    if n < 20 or data[:2] != b"\xff\xd8":
+        raise ValueError("Invalid JPEG header.")
+    i = 2
+    w = 0
+    h = 0
+    while i + 4 <= n:
+        if data[i] != 0xFF:
+            i += 1
+            continue
+        while i < n and data[i] == 0xFF:
+            i += 1
+        if i >= n:
+            break
+        marker = data[i]
+        i += 1
+        if marker in (0x00, 0x01) or 0xD0 <= marker <= 0xD7:
+            continue
+        if marker == 0xD9:  # EOI
+            break
+        if i + 2 > n:
+            raise ValueError("Truncated JPEG marker segment.")
+        seg_len = struct.unpack(">H", data[i:i + 2])[0]
+        if seg_len < 2 or i + seg_len > n:
+            raise ValueError("Invalid JPEG segment length.")
+        if marker in (0xC0, 0xC1, 0xC2):
+            if seg_len < 7:
+                raise ValueError("Malformed JPEG SOF header.")
+            h, w = struct.unpack(">HH", data[i + 3:i + 7])
+            if w <= 0 or h <= 0:
+                raise ValueError("Invalid JPEG dimensions.")
+            if w > max_width or h > max_height or (w * h) > max_pixels:
+                raise ValueError(f"JPEG dimensions ({w}x{h}) exceed safety limit.")
+            return int(w), int(h)
+        if marker == 0xDA:  # SOS starts compressed entropy stream
+            break
+        i += seg_len
+    if w <= 0 or h <= 0:
+        raise ValueError("Corrupted or incomplete JPEG (missing SOF frame header).")
+    return int(w), int(h)
+
+
+def _validate_webp_structure(
+    data: bytes,
+    max_width: int,
+    max_height: int,
+    max_pixels: int,
+) -> Tuple[int, int]:
+    if len(data) < 20 or data[:4] != b"RIFF" or data[8:12] != b"WEBP":
+        raise ValueError("Invalid WEBP header.")
+    riff_size = struct.unpack("<I", data[4:8])[0]
+    if riff_size + 8 > len(data) + 8 or riff_size < 12:
+        raise ValueError("Truncated or malformed WEBP payload.")
+    chunk_tag = data[12:16]
+    w, h = 0, 0
+    if chunk_tag == b"VP8X" and len(data) >= 30:
+        w = 1 + int.from_bytes(data[24:27], "little")
+        h = 1 + int.from_bytes(data[27:30], "little")
+    elif chunk_tag == b"VP8 " and len(data) >= 30 and data[23:26] == b"\x9d\x01\x2a":
+        w = struct.unpack("<H", data[26:28])[0] & 0x3FFF
+        h = struct.unpack("<H", data[28:30])[0] & 0x3FFF
+    elif chunk_tag == b"VP8L" and len(data) >= 25 and data[20] == 0x2F:
+        b0, b1, b2, b3 = data[21], data[22], data[23], data[24]
+        w = 1 + (((b1 & 0x3F) << 8) | b0)
+        h = 1 + (((b3 & 0x0F) << 10) | (b2 << 2) | ((b1 & 0xC0) >> 6))
+    else:
+        raise ValueError("Unsupported or malformed WEBP chunk.")
+    if w <= 0 or h <= 0 or w > max_width or h > max_height or (w * h) > max_pixels:
+        raise ValueError(f"WEBP dimensions ({w}x{h}) are invalid or exceed safety limit.")
+    return int(w), int(h)
+
+
+def validate_image_bytes(
+    data: bytes,
+    expected_mime: Optional[str] = None,
+    max_bytes: int = MAX_IMAGE_BYTES,
+    max_width: int = MAX_IMAGE_DIMENSION,
+    max_height: int = MAX_IMAGE_DIMENSION,
+    max_pixels: int = MAX_IMAGE_PIXELS,
+) -> Tuple[str, int, int]:
+    """
+    Validate binary image structure, MIME consistency, dimensions, and memory limits.
+    Enforces pure-Python structural verification (CRC32 + zlib + headers) plus
+    full Pillow Image.verify()/load() when Pillow is installed.
+    """
+    if not isinstance(data, (bytes, bytearray)) or len(data) < 16:
         raise ValueError("Empty or truncated image payload.")
-    if len(data) > MAX_IMAGE_BYTES:
-        raise ValueError("Image payload exceeds maximum safe limit (20 MB).")
+    raw = bytes(data)
+    if len(raw) > max_bytes:
+        raise ValueError(f"Image payload exceeds maximum safe limit ({max_bytes // (1024 * 1024)} MB).")
 
-    # PNG
-    if data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) >= 24:
-        w, h = struct.unpack(">II", data[16:24])
-        return "png", int(w), int(h)
+    norm_mime: Optional[str] = None
+    if expected_mime:
+        norm_mime = expected_mime.split(";", 1)[0].strip().lower()
+        if norm_mime not in ALLOWED_IMAGE_MIMES:
+            raise ValueError(f"Disallowed image MIME type: {norm_mime}")
 
-    # WEBP
-    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-        return "webp", 0, 0
+    fmt = ""
+    w = 0
+    h = 0
+    if raw[:8] == b"\x89PNG\r\n\x1a\n":
+        fmt = "png"
+        w, h = _validate_png_structure(raw, max_width, max_height, max_pixels)
+    elif raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        fmt = "webp"
+        w, h = _validate_webp_structure(raw, max_width, max_height, max_pixels)
+    elif raw[:2] == b"\xff\xd8":
+        fmt = "jpeg"
+        w, h = _validate_jpeg_structure(raw, max_width, max_height, max_pixels)
+    else:
+        raise ValueError("Unsupported or invalid image binary format.")
 
-    # JPEG
-    if data[:2] == b"\xff\xd8":
-        i = 2
-        n = len(data)
-        while i + 9 < n:
-            if data[i] != 0xFF:
-                i += 1
-                continue
-            marker = data[i + 1]
-            if marker in (0xC0, 0xC1, 0xC2):
-                h, w = struct.unpack(">HH", data[i + 5:i + 9])
-                return "jpeg", int(w), int(h)
-            if i + 4 >= n:
-                break
-            seg_len = struct.unpack(">H", data[i + 2:i + 4])[0]
-            if seg_len < 2:
-                break
-            i += 2 + seg_len
-        return "jpeg", 0, 0
+    if norm_mime is not None:
+        expected_fmt = "jpeg" if norm_mime in ("image/jpeg", "image/jpg") else norm_mime.split("/", 1)[1]
+        if fmt != expected_fmt:
+            raise ValueError(f"MIME type mismatch: expected {norm_mime}, got {fmt}.")
 
-    raise ValueError("Unsupported or invalid image binary format returned by provider.")
+    # Full Pillow codec verification when PIL is available
+    try:
+        from PIL import Image  # type: ignore
+
+        with Image.open(io.BytesIO(raw)) as img:
+            img.verify()
+        with Image.open(io.BytesIO(raw)) as img2:
+            img2.load()
+            pw, ph = img2.size
+            if pw <= 0 or ph <= 0 or pw > max_width or ph > max_height or (pw * ph) > max_pixels:
+                raise ValueError(f"Decoded image ({pw}x{ph}) exceeds safety bounds.")
+            w, h = int(pw), int(ph)
+    except ImportError:
+        pass
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError(f"Image failed codec decoding check: {exc}") from exc
+
+    return fmt, int(w), int(h)
+
+
+def inspect_image_header(data: bytes) -> Tuple[str, int, int]:
+    """Validate and inspect PNG/JPEG/WEBP image payloads (structural + safety bounds)."""
+    return validate_image_bytes(
+        data,
+        max_bytes=MAX_IMAGE_BYTES,
+        max_width=16384,
+        max_height=16384,
+        max_pixels=64_000_000,
+    )
 
 
 def _sanitize_secret(msg: str, secret: Optional[str]) -> str:
-    txt = str(msg or "")
-    if secret and secret in txt:
-        txt = txt.replace(secret, mask_secret(secret))
-    return txt
+    return redact_secrets(str(msg or ""), extra_secrets=[secret] if secret else None)
 
 
 def _emit_progress(cb: Optional[ProgressCallback], stage: str, percent: int, en: str, fa: str) -> None:
@@ -345,9 +557,16 @@ class _BaseHttpImageProvider(ImageGenerationProvider):
             raise ValueError("Rejected unsafe image download URL.")
         req = Request(image_url, method="GET", headers={"User-Agent": "Parto-Image-Editor/0.3.1"})
         with urlopen(req, timeout=self.timeout_seconds) as resp:
+            ctype = ""
+            if hasattr(resp, "headers") and resp.headers is not None:
+                ctype = str(resp.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
             raw = resp.read(MAX_IMAGE_BYTES + 1)
         if len(raw) > MAX_IMAGE_BYTES:
             raise ValueError("Downloaded image exceeds 20 MB safety limit.")
+        expected = ctype if ctype in ALLOWED_IMAGE_MIMES else None
+        if ctype and ctype not in ALLOWED_IMAGE_MIMES and ctype != "application/octet-stream":
+            raise ValueError(f"Downloaded payload has non-image Content-Type: {ctype}")
+        validate_image_bytes(raw, expected_mime=expected)
         return raw
 
     def _fail_from_exception(self, exc: Exception, secret: Optional[str]) -> ImageGenResult:

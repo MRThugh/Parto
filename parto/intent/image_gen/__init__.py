@@ -27,6 +27,8 @@ from .providers import (
     get_image_gen_preset,
     create_image_provider_from_preferences,
     inspect_image_header,
+    validate_image_bytes,
+    encode_solid_rgba_png,
 )
 from .workflow import ImageWorkflowCoordinator
 
@@ -50,5 +52,7 @@ __all__ = [
     "get_image_gen_preset",
     "create_image_provider_from_preferences",
     "inspect_image_header",
+    "validate_image_bytes",
+    "encode_solid_rgba_png",
     "ImageWorkflowCoordinator",
 ]

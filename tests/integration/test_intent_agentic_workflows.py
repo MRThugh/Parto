@@ -35,16 +35,13 @@ from parto.intent import (
     RecognizedIntent,
     VerificationStatus,
 )
-from parto.intent.image_gen import ImageWorkflowCoordinator, OpenAIImagesProvider
+from parto.intent.image_gen import ImageWorkflowCoordinator, OpenAIImagesProvider, encode_solid_rgba_png
+from parto.intent.persistence import JsonConversationRepository
 from parto.intent.providers import create_provider_from_preferences
 from parto.intent.security import AIPreferences, CredentialStore
 
 
-_VALID_1X1_PNG = (
-    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
-    b"\x08\x06\x00\x00\x00\x1f\x15c4\x00\x00\x00\rIDATx\x9cc```\x00\x00"
-    b"\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82"
-)
+_VALID_1X1_PNG = encode_solid_rgba_png(1, 1, (10, 20, 30, 255))
 
 
 def _mock_http_response(payload_dict):
@@ -256,9 +253,11 @@ class _InMemoryDocument:
 
         self.history.push(_MemCommand(desc, _do, _undo))
 
-    def add_layer(self, image_or_color: Any = None, name: Optional[str] = None):
+    def add_layer(self, image_or_color: Any = None, name: Optional[str] = None, image: Any = None):
+        actual_img = image if image is not None else image_or_color
+
         def _m():
-            lay = _MemLayer(name=name or f"Layer {len(self.layers) + 1}", image=image_or_color)
+            lay = _MemLayer(name=name or f"Layer {len(self.layers) + 1}", image=actual_img)
             self.layers.append(lay)
             self.active_layer_index = len(self.layers) - 1
 
@@ -570,6 +569,16 @@ class TestGenerativeCreateAndEditWorkflows(unittest.TestCase):
             self.assertFalse(os.path.exists(temp_path))
             self.assertEqual(len(doc.layers), 1)
 
+            # Accept as new document replaces active document cleanly
+            with patch("parto.intent.image_gen.providers.urlopen", return_value=_mock_http_response({"data": [{"b64_json": b64_png}]})):
+                outcome2 = cm.process_message("create a misty forest", doc)
+            pid2 = outcome2.preview_artifact.preview_id
+            accepted_doc = cm.accept_image_preview(pid2, doc, target_mode="new_document")
+            self.assertEqual(accepted_doc.status, IntentStatus.COMPLETED)
+            self.assertEqual((doc.width, doc.height), (1, 1))
+            self.assertEqual(len(doc.layers), 1)
+            cm.image_workflow.cleanup_temp_files()
+
     def test_edit_and_inpaint_privacy_consent_and_preview_import(self):
         with tempfile.TemporaryDirectory() as tmp:
             doc = _InMemoryDocument()
@@ -662,6 +671,41 @@ class TestClarificationFormsSessionsAndAgenticFeatures(unittest.TestCase):
 
         self.assertTrue(cm.delete_session(s2.session_id))
         self.assertEqual(cm.active_session.session_id, s1_id)
+
+    def test_full_restart_persistence_and_real_document_add_layer_signature(self):
+        import ast
+
+        # Static AST verification that Document.add_layer pops image_or_color from kwargs safely
+        with open("parto/document/document.py", "r", encoding="utf-8") as fh:
+            src = fh.read()
+        tree = ast.parse(src)
+        add_layer_fn = next(
+            n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "add_layer"
+        )
+        arg_names = [a.arg for a in add_layer_fn.args.args]
+        self.assertIn("image", arg_names)
+        self.assertIn("image_or_color", src)
+        self.assertIn("kwargs.pop", src)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            doc = _InMemoryDocument()
+            doc.new_document(300, 200)
+            cm1 = ConversationManager(repository=JsonConversationRepository(tmp), auto_load=True)
+            cm1.process_message("add layer named Sky", doc)
+            r_form = cm1.process_message("resize width to 640", doc)
+            self.assertEqual(r_form.status, IntentStatus.NEEDS_CLARIFICATION)
+            form = r_form.clarification_form
+
+            # Simulate cold restart
+            cm2 = ConversationManager(repository=JsonConversationRepository(tmp), auto_load=True)
+            self.assertGreaterEqual(len(cm2.messages), 3)
+            self.assertIsNotNone(cm2.active_form)
+            done = cm2.submit_clarification_form(
+                FormSubmission(form_id=form.form_id, capability_id=form.capability_id, values={"height": 480}),
+                doc,
+            )
+            self.assertEqual(done.status, IntentStatus.COMPLETED)
+            self.assertEqual((doc.width, doc.height), (640, 480))
 
 
 if __name__ == "__main__":

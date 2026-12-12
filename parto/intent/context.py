@@ -70,13 +70,16 @@ class ContextManager:
         self.last_params.clear()
 
     def export_state(self) -> Dict[str, Any]:
-        """Serialize context state for multi-session switching."""
+        """Serialize context state for multi-session switching and disk persistence."""
+        from .persistence import serialize_recognized_intent
+
         return {
             "last_referenced_layer_id": self.last_referenced_layer_id,
             "last_referenced_layer_name": self.last_referenced_layer_name,
             "previous_layer_id": self.previous_layer_id,
             "previous_layer_name": self.previous_layer_name,
             "last_capability_id": self.last_capability_id,
+            "pending_clarification": serialize_recognized_intent(self.pending_clarification),
             "recent_layer_ids": list(self.recent_layer_ids),
             "last_prompt": self.last_prompt,
             "last_style": self.last_style,
@@ -86,7 +89,9 @@ class ContextManager:
         }
 
     def restore_state(self, state: Dict[str, Any]) -> None:
-        """Restore context state when switching between sessions."""
+        """Restore context state when switching between sessions or loading from disk."""
+        from .persistence import deserialize_recognized_intent
+
         self.reset()
         if not state:
             return
@@ -95,6 +100,7 @@ class ContextManager:
         self.previous_layer_id = state.get("previous_layer_id")
         self.previous_layer_name = state.get("previous_layer_name")
         self.last_capability_id = state.get("last_capability_id")
+        self.pending_clarification = deserialize_recognized_intent(state.get("pending_clarification"))
         self.recent_layer_ids = list(state.get("recent_layer_ids") or [])
         self.last_prompt = state.get("last_prompt")
         self.last_style = state.get("last_style")

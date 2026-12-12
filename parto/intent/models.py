@@ -91,6 +91,7 @@ class PlanExecutionStatus(str, Enum):
     COMPLETED = "completed"
     PARTIAL = "partial"
     FAILED = "failed"
+    SKIPPED = "skipped"
     ROLLED_BACK = "rolled_back"
     CANCELLED = "cancelled"
 
@@ -357,6 +358,8 @@ class PlanStep:
     status: PlanExecutionStatus = PlanExecutionStatus.PENDING
     param_provenance: Dict[str, str] = field(default_factory=dict)
     idempotent: bool = False
+    idempotency_key: str = ""
+    is_critical: bool = True
 
 
 @dataclass
@@ -372,6 +375,13 @@ class ExecutionPlan:
     provider_name: str = "native"
     status: PlanExecutionStatus = PlanExecutionStatus.PENDING
     domain_mode: str = AssistantDomainMode.CONTROL.value
+    original_request: str = ""
+    resolved_intents: List[RecognizedIntent] = field(default_factory=list)
+    preconditions: List[str] = field(default_factory=list)
+    permission_requirements: List[str] = field(default_factory=list)
+    rollback_strategy: str = "none"
+    verification_strategy: str = "state_diff"
+    idempotency_key: str = ""
 
 
 @dataclass

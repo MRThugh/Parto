@@ -330,7 +330,7 @@ Parto v0.4.0 establishes a robust, decoupled, and failure-tolerant international
    - *Limitation:* In-flight open modal dialogs are bound at instantiation (except `AISettingsDialog`, which exposes explicit `retranslate_ui()`).
 10. **State Preservation Guarantee & Verification Status**:
     - The localization subsystem strictly isolates document state, canvas geometry, layer stacks, undo/redo history, brush tool parameters, zoom factor, and active theme from language switching.
-    - *Verification Evidence:* All 56 localization unit, AST parity, and offscreen Qt state-preservation tests pass.
+    - *Catalog Parity Evidence:* Bundled `en` and `fa` catalogs maintain **449** translation keys (**458** leaf strings) with **100%** key parity, **0** placeholder mismatches, and **419** AST-scanned codebase keys covered in both languages.
 
 ---
 
@@ -338,18 +338,19 @@ Parto v0.4.0 establishes a robust, decoupled, and failure-tolerant international
 
 Parto implements a 9-layer intent pipeline sitting strictly above Architecture 2.0:
 
-1. **Layer 1 — Conversation Manager (`parto/intent/conversation.py`)**: Orchestrates turns, clarifications, pending confirmations, cancellation, and splits worker-safe `prepare_turn()` from Qt main-thread `finalize_turn()`.
-2. **Layer 2 — Language Detection & Input Normalization (`parto/intent/normalization.py`)**: Detects EN/FA/mixed text, normalizes Arabic/Persian glyphs and numerals (`۰–۹`, `٠–٩`), extracts dimensions/percentages, and splits multi-step clauses while preserving Persian compound expressions.
+1. **Layer 1 — Conversation Manager & Persistence (`parto/intent/conversation.py`, `parto/intent/persistence.py`)**: Orchestrates turns, clarifications, pending confirmations, cancellation, splits worker-safe `prepare_turn()` from Qt main-thread `finalize_turn()`, and persists sessions atomically via `JsonConversationRepository` (schema v2 with v0/v1 migration, `RLock`, `.bak` recovery, and secret scrubbing).
+2. **Layer 2 — Language Detection & Input Normalization (`parto/intent/normalization.py`)**: Detects EN/FA/mixed text, normalizes Arabic/Persian glyphs and numerals (`۰–۹`, `٠–٩`), extracts dimensions/percentages, and splits multi-step clauses while preserving Persian compound expressions and creative prompts.
 3. **Layer 3 — Intent Recognition (`parto/intent/recognizer.py`)**: Deterministic offline EN/FA/mixed rule engine (Native mode) or pluggable `IntentProvider`.
-4. **Layer 4 — Context & Reference Resolution (`parto/intent/context.py`)**: Resolves anaphora (`"that layer"`, `"همون لایه"`, `"شفافیتش"`), detects duplicate-name ambiguity, and exports privacy-filtered snapshots (`export_restricted_snapshot()`).
-5. **Layer 5 — Capability Registry (`parto/intent/registry.py`)**: Catalogs 24 typed, bounded capabilities (`cap.*`) and OpenAI JSON tool schemas with zero arbitrary code/shell execution.
-6. **Layer 6 — Action Planner (`parto/intent/planner.py`)**: Compiles ordered `ExecutionPlan` steps with dependencies and `use_transaction=True` for multi-step mutations.
-7. **Layer 7 — Permission & Precondition Validator (`parto/intent/validator.py`)**: Simulates virtual multi-step document state, enforces schema types/ranges, domain preconditions, and user `AgentPermissions`.
-8. **Layer 8 — Execution Adapter (`parto/intent/executor.py`)**: Executes strictly via `Document`, `DocumentController`, `HistoryManager`, `Canvas`, and `BrushTool` inside `HistoryManager.transaction()` for atomic rollback on error or cancellation.
-9. **Layer 9 — Result Verification (`parto/intent/verifier.py`)**: Compares pre/post `StateSnapshot`s and produces honest localized EN/FA outcomes.
+4. **Layer 4 — Context & Reference Resolution (`parto/intent/context.py`)**: Resolves singular and plural anaphora (`"that layer"`, `"all layers"`, `"همون لایه"`, `"شفافیتش"`), detects duplicate-name ambiguity, and exports privacy-filtered snapshots (`export_restricted_snapshot()`).
+5. **Layer 5 — Capability Registry (`parto/intent/registry.py`)**: Catalogs **28** core typed, bounded capabilities (`cap.*`), supports dynamic plugin registration, and generates OpenAI JSON tool schemas with zero arbitrary code/shell execution.
+6. **Layer 6 — Action Planner (`parto/intent/planner.py`)**: Compiles semantic DAG `ExecutionPlan` steps with `depends_on` edges, deterministic Kahn `topological_sort()`, cycle checks, and `use_transaction=True` for multi-step mutations.
+7. **Layer 7 — Permission & Precondition Validator (`parto/intent/validator.py`)**: Simulates virtual multi-step document state, validates DAG acyclicity/dependencies, enforces schema types/ranges, domain preconditions, `is_safe_reference_file`, and user `AgentPermissions`.
+8. **Layer 8 — Execution Adapter (`parto/intent/executor.py`)**: Executes strictly via `Document`, `DocumentController`, `HistoryManager`, `Canvas`, `BrushTool`, and `ImageWorkflowCoordinator`, supporting transactional rollback, non-transactional `PARTIAL`/`SKIPPED` DAG propagation, cooperative cancellation, and explicit `idempotency_key` deduplication.
+9. **Layer 9 — Result Verification (`parto/intent/verifier.py`)**: Compares pre/post `StateSnapshot`s, validates `PlanExecutionStatus`, records redacted `IntentAuditLogger` events, and produces honest localized EN/FA outcomes.
 
-### Dual-Mode Provider & Credential Security (`parto/intent/providers/`, `parto/intent/security.py`)
+### Dual-Mode Provider, Image Validation & Credential Security (`parto/intent/providers/`, `parto/intent/image_gen/`, `parto/intent/security.py`)
 
 - **Native Offline Mode** (`NativeIntentProvider`): 100% offline default requiring zero keys or network access.
-- **Optional External AI Mode** (`OpenAICompatibleProvider`): Uses stdlib `urllib.request`, rejects unregistered tools, receives restricted metadata only, and stores keys in isolated `CredentialStore` (OS keyring or `0o600` `~/.parto/credentials.json`), masked in UI and audit logs.
-- **UI Integration**: `IntentChatDock` (`F6`) and `AISettingsDialog` run HTTP/recognition probes off the UI thread while executing all domain mutations on the Qt main thread. See [`INTENT_ARCHITECTURE.md`](INTENT_ARCHITECTURE.md) for full details.
+- **Optional External AI Mode** (`OpenAICompatibleProvider`): Validates endpoints (blocking control chars and `user:pass@` userinfo), bounds response/error reads (`2 MB` / `64 KB`), caps/validates `tool_calls`, receives restricted metadata only, and stores keys in isolated `CredentialStore` namespaces, masked by `redact_secrets`.
+- **Image Generation & Preview Staging** (`parto/intent/image_gen/`): Enforces `validate_image_bytes` (PNG CRC32/IHDR/IDAT/zlib, JPEG SOF, WEBP, MIME/dimension bomb checks) and non-destructive preview staging (`ImagePreviewArtifact`).
+- **UI Integration**: `IntentChatDock` (`F6`), `AISettingsDialog`, and `AsyncOperationRunner` execute off-thread HTTP/recognition tasks with tracked worker sets, concurrency guards, `QTimer` timeout watchdogs, and clean `deleteLater` / `closeEvent` shutdown while keeping all domain mutations on the Qt main thread. See [`INTENT_ARCHITECTURE.md`](INTENT_ARCHITECTURE.md) for full details.

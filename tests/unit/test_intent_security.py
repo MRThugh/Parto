@@ -11,14 +11,17 @@ Security, Isolation, Privacy & Safety Boundary Tests for Parto Intent & Image Ge
 
 import io
 import json
+import os
 import tempfile
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
 
 from parto.intent.context import ContextManager
-from parto.intent.image_gen import OpenAIImagesProvider
+from parto.intent.image_gen import ImageWorkflowCoordinator, OpenAIImagesProvider
 from parto.intent.models import AgentPermissions, ExecutionPlan, PlanStep
+from parto.intent.providers import OpenAICompatibleProvider
+from parto.intent.registry import CapabilityRegistry
 from parto.intent.security import (
     AIPreferences,
     AIPreferencesStore,
@@ -27,7 +30,10 @@ from parto.intent.security import (
     ImageGenPreferencesStore,
     IntentAuditLogger,
     PromptSecurityGuard,
+    is_safe_reference_file,
     mask_secret,
+    redact_secrets,
+    validate_path_confinement,
 )
 from parto.intent.validator import PermissionValidator
 
@@ -183,6 +189,54 @@ class TestValidatorSecurityAndUploadPrivacy(unittest.TestCase):
         self.assertNotIn("private_project", serialized)
         self.assertNotIn("filepath", serialized)
         self.assertEqual(snap["layer_count"], 2)
+
+    def test_redact_secrets_path_confinement_and_endpoint_validation(self):
+        sample = (
+            "Error calling https://api.example.com/v1?key=AIzaSyAbCdEfGhIjKlMnOpQrStUvWxYz "
+            "with Authorization: Bearer my-super-secret-bearer-token and sk-proj1234567890abcdef"
+        )
+        scrubbed = redact_secrets(sample)
+        self.assertNotIn("AIzaSyAbCdEfGhIjKlMnOpQrStUvWxYz", scrubbed)
+        self.assertNotIn("my-super-secret-bearer-token", scrubbed)
+        self.assertNotIn("sk-proj1234567890abcdef", scrubbed)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            safe_path = validate_path_confinement(os.path.join(tmp, "chat.json"), tmp)
+            self.assertTrue(safe_path.startswith(os.path.realpath(tmp)))
+            with self.assertRaises(ValueError):
+                validate_path_confinement(os.path.join(tmp, "..", "escape.json"), tmp)
+
+            ok_trav, _ = is_safe_reference_file(os.path.join(tmp, "..", "etc", "passwd"))
+            self.assertFalse(ok_trav)
+
+            bad_png = os.path.join(tmp, "fake.png")
+            with open(bad_png, "wb") as fh:
+                fh.write(b"NOT_A_REAL_IMAGE")
+            wf = ImageWorkflowCoordinator()
+            art, err_en, _, _ = wf.run_create({"prompt": "test", "reference_image_path": bad_png})
+            self.assertIsNone(art)
+            self.assertIn("invalid", (err_en or "").lower())
+
+        url_ok, err_en, _ = OpenAICompatibleProvider.validate_endpoint("https://user:pass@api.openai.com/v1")
+        self.assertIsNone(url_ok)
+        self.assertIn("credentials", (err_en or "").lower())
+
+        # Validator rejects unregistered capability IDs and unknown parameters
+        doc = _MinimalDoc()
+        validator = PermissionValidator()
+        unknown_cap = ExecutionPlan(steps=[PlanStep("s1", "cap.unknown.evil", {})])
+        self.assertFalse(validator.validate_plan(unknown_cap, doc).valid)
+        unknown_param = ExecutionPlan(steps=[PlanStep("s1", "cap.layer.create", {"shell_cmd": "rm -rf /"})])
+        self.assertFalse(validator.validate_plan(unknown_param, doc).valid)
+
+        # OpenAI response parser rejects unregistered tool names cleanly
+        oa = OpenAICompatibleProvider(endpoint_url="https://api.openai.com/v1", model="gpt-4o-mini")
+        resp = oa._parse_response(
+            {"choices": [{"message": {"tool_calls": [{"function": {"name": "exec_shell", "arguments": "{}"}}]}}]},
+            language=__import__("parto.intent.models", fromlist=["LanguageCode"]).LanguageCode.EN,
+            registry=CapabilityRegistry(),
+        )
+        self.assertIn("unregistered", (resp.error_en or "").lower())
 
 
 if __name__ == "__main__":

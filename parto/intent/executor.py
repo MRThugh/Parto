@@ -40,6 +40,28 @@ class ExecutionAdapter:
     ):
         self.registry = registry or get_capability_registry()
         self.image_workflow = image_workflow or ImageWorkflowCoordinator()
+        self._step_idempotency_cache: Dict[str, StepExecutionResult] = {}
+        self._plan_idempotency_cache: Dict[str, Tuple[List[StepExecutionResult], bool, Optional[str], Optional[str]]] = {}
+
+    def _cache_step_result(self, key: str, result: StepExecutionResult) -> None:
+        if not key:
+            return
+        if len(self._step_idempotency_cache) >= 256:
+            oldest = next(iter(self._step_idempotency_cache))
+            self._step_idempotency_cache.pop(oldest, None)
+        self._step_idempotency_cache[key] = result
+
+    def _cache_plan_outcome(
+        self,
+        key: str,
+        outcome: Tuple[List[StepExecutionResult], bool, Optional[str], Optional[str]],
+    ) -> None:
+        if not key:
+            return
+        if len(self._plan_idempotency_cache) >= 128:
+            oldest = next(iter(self._plan_idempotency_cache))
+            self._plan_idempotency_cache.pop(oldest, None)
+        self._plan_idempotency_cache[key] = outcome
 
     def execute_plan(
         self,
@@ -50,25 +72,45 @@ class ExecutionAdapter:
         cancel_event: Optional[threading.Event] = None,
     ) -> Tuple[List[StepExecutionResult], bool, Optional[str], Optional[str]]:
         """
-        Execute plan steps. Returns (step_results, rolled_back, error_en, error_fa).
+        Execute plan steps in topological DAG order. Returns (step_results, rolled_back, error_en, error_fa).
         When plan.use_transaction is True, executes inside document.history.transaction()
         so any step error or cancellation rolls back every prior mutation atomically.
+        In non-transactional DAG execution, failed steps propagate SKIPPED to dependents
+        while permitting independent branches to run.
         """
         results: List[StepExecutionResult] = []
         if document is None:
             return results, False, "No document instance available.", "هیچ سندی در دسترس نیست."
+
+        plan_ikey = getattr(plan, "idempotency_key", "") or ""
+        if plan_ikey and plan_ikey in self._plan_idempotency_cache:
+            return self._plan_idempotency_cache[plan_ikey]
+
+        from .planner import ActionPlanner
+
+        try:
+            ordered_steps = ActionPlanner.topological_sort(plan.steps)
+        except ValueError as exc:
+            plan.status = PlanExecutionStatus.FAILED
+            return results, False, str(exc), f"ساختار وابستگی طرح اجرا نامعتبر است: {exc}"
 
         plan.status = PlanExecutionStatus.RUNNING
 
         if plan.use_transaction and hasattr(document, "history"):
             try:
                 with document.history.transaction(plan.summary_en or "Intent Plan"):
-                    for step in plan.steps:
+                    for step in ordered_steps:
                         if cancel_event is not None and cancel_event.is_set():
                             step.status = PlanExecutionStatus.CANCELLED
                             raise _PlanCancelledError("Operation cancelled by user.")
                         step.status = PlanExecutionStatus.RUNNING
-                        res = self._execute_step(step, document, canvas, brush_tool, cancel_event=cancel_event)
+                        s_ikey = getattr(step, "idempotency_key", "") or ""
+                        if s_ikey and s_ikey in self._step_idempotency_cache:
+                            res = self._step_idempotency_cache[s_ikey]
+                        else:
+                            res = self._execute_step(step, document, canvas, brush_tool, cancel_event=cancel_event)
+                            if res.success and s_ikey:
+                                self._cache_step_result(s_ikey, res)
                         results.append(res)
                         step.status = PlanExecutionStatus.COMPLETED if res.success else PlanExecutionStatus.FAILED
                         if not res.success:
@@ -76,7 +118,10 @@ class ExecutionAdapter:
                 if hasattr(document, "invalidate_composite"):
                     document.invalidate_composite()
                 plan.status = PlanExecutionStatus.COMPLETED
-                return results, False, None, None
+                outcome = (results, False, None, None)
+                if plan_ikey:
+                    self._cache_plan_outcome(plan_ikey, outcome)
+                return outcome
             except _PlanCancelledError:
                 plan.status = PlanExecutionStatus.CANCELLED
                 if hasattr(document, "invalidate_composite"):
@@ -93,35 +138,78 @@ class ExecutionAdapter:
                     document.invalidate_composite()
                 return results, True, f"Execution failed and rolled back: {exc}", f"خطا در اجرا؛ تغییرات بازگردانده شدند: {exc}"
 
-        # Non-transactional sequential execution (single steps, history ops, new_document, or image previews)
-        for step in plan.steps:
+        # Non-transactional DAG execution with dependency failure propagation & independent branch continuation
+        failed_or_skipped: set[str] = set()
+        first_err_en: Optional[str] = None
+        first_err_fa: Optional[str] = None
+
+        for step in ordered_steps:
             if cancel_event is not None and cancel_event.is_set():
                 step.status = PlanExecutionStatus.CANCELLED
                 plan.status = PlanExecutionStatus.CANCELLED
                 return results, False, "Execution cancelled by user.", "عملیات توسط کاربر لغو شد."
+
+            bad_deps = [d for d in step.depends_on if d in failed_or_skipped]
+            if bad_deps:
+                step.status = PlanExecutionStatus.SKIPPED
+                failed_or_skipped.add(step.step_id)
+                results.append(
+                    StepExecutionResult(
+                        step_id=step.step_id,
+                        capability_id=step.capability_id,
+                        success=False,
+                        message_en=f"Skipped because prerequisite step '{bad_deps[0]}' did not succeed.",
+                        message_fa=f"به دلیل ناموفق بودن مرحله پیش‌نیاز ({bad_deps[0]}) صرف‌نظر شد.",
+                        data={"skipped": True, "failed_dependencies": bad_deps},
+                    )
+                )
+                continue
+
             try:
                 step.status = PlanExecutionStatus.RUNNING
-                res = self._execute_step(step, document, canvas, brush_tool, cancel_event=cancel_event)
+                s_ikey = getattr(step, "idempotency_key", "") or ""
+                if s_ikey and s_ikey in self._step_idempotency_cache:
+                    res = self._step_idempotency_cache[s_ikey]
+                else:
+                    res = self._execute_step(step, document, canvas, brush_tool, cancel_event=cancel_event)
+                    if res.success and s_ikey:
+                        self._cache_step_result(s_ikey, res)
                 results.append(res)
-                step.status = PlanExecutionStatus.COMPLETED if res.success else PlanExecutionStatus.FAILED
-                if not res.success:
-                    plan.status = PlanExecutionStatus.PARTIAL if any(r.success for r in results[:-1]) else PlanExecutionStatus.FAILED
-                    return results, False, res.message_en, res.message_fa
+                if res.success:
+                    step.status = PlanExecutionStatus.COMPLETED
+                else:
+                    step.status = PlanExecutionStatus.FAILED
+                    failed_or_skipped.add(step.step_id)
+                    if first_err_en is None:
+                        first_err_en = res.message_en
+                        first_err_fa = res.message_fa
             except Exception as exc:
                 step.status = PlanExecutionStatus.FAILED
-                plan.status = PlanExecutionStatus.FAILED
-                res = StepExecutionResult(
-                    step_id=step.step_id,
-                    capability_id=step.capability_id,
-                    success=False,
-                    message_en=str(exc),
-                    message_fa=f"خطا: {exc}",
+                failed_or_skipped.add(step.step_id)
+                err_str = str(exc)
+                if first_err_en is None:
+                    first_err_en = err_str
+                    first_err_fa = f"خطا در اجرای عملیات: {err_str}"
+                results.append(
+                    StepExecutionResult(
+                        step_id=step.step_id,
+                        capability_id=step.capability_id,
+                        success=False,
+                        message_en=err_str,
+                        message_fa=f"خطا: {err_str}",
+                    )
                 )
-                results.append(res)
-                return results, False, str(exc), f"خطا در اجرای عملیات: {exc}"
+
+        if failed_or_skipped:
+            any_ok = any(r.success for r in results)
+            plan.status = PlanExecutionStatus.PARTIAL if any_ok else PlanExecutionStatus.FAILED
+            return results, False, first_err_en or "One or more steps failed.", first_err_fa or "یک یا چند مرحله ناموفق بود."
 
         plan.status = PlanExecutionStatus.COMPLETED
-        return results, False, None, None
+        outcome = (results, False, None, None)
+        if plan_ikey:
+            self._cache_plan_outcome(plan_ikey, outcome)
+        return outcome
 
     def _execute_step(
         self,

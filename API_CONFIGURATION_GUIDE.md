@@ -33,7 +33,7 @@ In **Assistant (`F6`) -> AI Settings (`⚙`) -> Intent Assistant**, configure an
 | `ollama` | Ollama (Local) | `http://localhost:11434/v1` | `llama3.1` | No |
 | `lmstudio` | LM Studio (Local) | `http://localhost:1234/v1` | `local-model` | No |
 
-`OpenAICompatibleProvider.validate_endpoint()` normalizes base URLs cleanly to `.../chat/completions` and rejects non-HTTP(S) schemes or incompatible endpoints (such as `/embeddings` or `/images/generations`).
+`OpenAICompatibleProvider.validate_endpoint()` normalizes base URLs cleanly to `.../chat/completions`, rejects non-HTTP(S) schemes, control characters, embedded URL credentials (`user:pass@`), or incompatible endpoints (such as `/embeddings` or `/images/generations`). Response and error reads are bounded (`2 MB` response / `64 KB` error body), and tool calls are strictly typed and capped (`_MAX_TOOL_CALLS = 12`).
 
 ---
 
@@ -45,10 +45,10 @@ In **AI Settings (`⚙`) -> Image Generation**, configure an optional generative
 | :--- | :--- | :--- | :--- | :--- |
 | `none` | `NullImageProvider` | Offline / disabled | — | Safely blocks external generation when disabled |
 | `openai_images` | `OpenAIImagesProvider` | `Authorization: Bearer` | `https://api.openai.com/v1` | Text-to-image, image edit, masked inpaint |
-| `gemini_imagen` | `GeminiImagenProvider` | `x-goog-api-key` header | `https://generativelanguage.googleapis.com/v1beta` | Imagen / Gemini image generation |
+| `gemini_imagen` | `GeminiImagenProvider` | `x-goog-api-key` header | `https://generativelanguage.googleapis.com/v1beta` | Imagen / Gemini image generation (masked inpaint explicitly rejected) |
 | `a1111_local` | `Automatic1111LocalProvider` | Local HTTP (optional auth) | `http://127.0.0.1:7860` | Local `txt2img` & `img2img` / inpaint |
 
-All image providers implement `test_connection()` for live endpoint verification and `_fail_from_exception()` so secrets in headers or URLs are never exposed in error messages.
+All image providers implement `test_connection()`, sanitize exceptions via `redact_secrets()`, and validate binary image payloads through `validate_image_bytes` (header/CRC32/zlib decompression/dimension checks) so corrupted or malformed payloads never enter the preview stage.
 
 ---
 
@@ -61,14 +61,14 @@ All image providers implement `test_connection()` for live endpoint verification
   - Clearing or rotating keys in one domain never affects credentials in the other.
 - **UI Protection & Redaction**:
   - Password fields (`QLineEdit.Password`) with **Show / Hide** toggles mask saved secrets and display masked hints instead of echoing plaintext keys.
-  - All exceptions and audit entries pass through `_redact_secrets` / `_sanitize_error` (`parto/intent/security.py`).
+  - All exceptions, provider errors, persisted session logs, and `IntentAuditLogger` entries pass through `redact_secrets` (`parto/intent/security.py`).
 - **Preferences Persistence**: Non-secret preferences (Intent provider/model/endpoint/timeout and Image Gen provider/model/endpoint/default size/style + `allow_external_image_upload`) persist independently via `AIPreferencesStore`.
 
 ---
 
 ## 5. Testing & Troubleshooting Connection Errors
 
-Clicking **Test Connection** on either tab executes a live off-thread (`QThread`) HTTP probe against the configured provider (`POST .../chat/completions` for Intent LLMs; lightweight endpoint probe for Image Generation backends):
+Clicking **Test Connection** on either tab executes a tracked, timeout-guarded off-thread (`QThread` + `QTimer` watchdog) HTTP probe against the configured provider (`POST .../chat/completions` for Intent LLMs; lightweight endpoint probe for Image Generation backends):
 
 - **401 / 403**: Invalid or unauthorized API key for the selected provider domain.
 - **400 / 404 / 422**: Incorrect model ID or mismatched Base URL / endpoint path.

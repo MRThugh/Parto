@@ -19,8 +19,12 @@ from urllib.request import Request, urlopen
 
 from ..models import LanguageCode, NormalizedInput, RecognizedIntent
 from ..registry import CapabilityRegistry
-from ..security import CredentialStore, mask_secret
+from ..security import CredentialStore, mask_secret, redact_secrets
 from .base import IntentProvider, ProviderResponse
+
+_MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+_MAX_ERROR_BYTES = 64 * 1024
+_MAX_TOOL_CALLS = 12
 
 _LOGGER = logging.getLogger("parto.intent.ai")
 
@@ -83,11 +87,11 @@ class OpenAICompatibleProvider(IntentProvider):
                 "API Base URL is missing. Enter an endpoint such as https://api.openai.com/v1.",
                 "نشانی سرور (Base URL) وارد نشده است. نشانی معتبری مانند https://api.openai.com/v1 وارد کنید.",
             )
-        if any(ch.isspace() for ch in raw):
+        if any(ch.isspace() or ord(ch) < 32 for ch in raw):
             return (
                 None,
-                "API Base URL must not contain spaces or line breaks.",
-                "نشانی سرور نباید شامل فاصله یا خط جدید باشد.",
+                "API Base URL must not contain spaces or control characters.",
+                "نشانی سرور نباید شامل فاصله، خط جدید یا کاراکترهای کنترلی باشد.",
             )
         parsed = urlparse(raw)
         if parsed.scheme not in ("http", "https") or not parsed.netloc:
@@ -95,6 +99,12 @@ class OpenAICompatibleProvider(IntentProvider):
                 None,
                 "API Base URL must start with http:// or https:// and include a valid host.",
                 "نشانی سرور هوش مصنوعی نامعتبر است (باید با http:// یا https:// و نام میزبان معتبر شروع شود).",
+            )
+        if parsed.username or parsed.password:
+            return (
+                None,
+                "Embedded credentials in API Base URL are not permitted.",
+                "قرار دادن نام کاربری یا گذرواژه درون نشانی سرور مجاز نیست.",
             )
 
         path = (parsed.path or "").rstrip("/")
@@ -142,10 +152,7 @@ class OpenAICompatibleProvider(IntentProvider):
 
     @staticmethod
     def _sanitize_error(raw_msg: str, secret: Optional[str]) -> str:
-        msg = str(raw_msg)
-        if secret and secret in msg:
-            msg = msg.replace(secret, mask_secret(secret))
-        return msg
+        return redact_secrets(str(raw_msg or ""), extra_secrets=[secret])
 
     @classmethod
     def _extract_provider_error_details(
@@ -161,11 +168,11 @@ class OpenAICompatibleProvider(IntentProvider):
         raw_body = ""
         try:
             if hasattr(exc, "read"):
-                raw_bytes = exc.read()
+                raw_bytes = exc.read(_MAX_ERROR_BYTES)
                 if isinstance(raw_bytes, bytes):
                     raw_body = raw_bytes.decode("utf-8", errors="replace")
                 elif isinstance(raw_bytes, str):
-                    raw_body = raw_bytes
+                    raw_body = raw_bytes[:_MAX_ERROR_BYTES]
         except Exception:
             raw_body = ""
 
@@ -206,7 +213,9 @@ class OpenAICompatibleProvider(IntentProvider):
         err_code, detail = self._extract_provider_error_details(exc, secret)
         detail_lower = detail.lower()
         suffix = f" ({detail})" if detail else ""
-        _LOGGER.warning("External AI HTTP %s from %s [code=%s]: %s", exc.code, self.endpoint_url, err_code, detail or exc.reason)
+        safe_ep = self._sanitize_error(self.endpoint_url, secret)
+        safe_reason = self._sanitize_error(detail or str(exc.reason), secret)
+        _LOGGER.warning("External AI HTTP %s from %s [code=%s]: %s", exc.code, safe_ep, err_code, safe_reason)
 
         if exc.code in (401, 403):
             return (
@@ -272,8 +281,15 @@ class OpenAICompatibleProvider(IntentProvider):
 
         req = Request(url, data=body, method="POST", headers=headers)
         with urlopen(req, timeout=timeout) as resp:
-            raw_bytes = resp.read()
-            raw = raw_bytes.decode("utf-8", errors="replace") if isinstance(raw_bytes, bytes) else str(raw_bytes)
+            raw_bytes = resp.read(_MAX_RESPONSE_BYTES + 1)
+            if isinstance(raw_bytes, bytes):
+                if len(raw_bytes) > _MAX_RESPONSE_BYTES:
+                    raise ValueError("INVALID_FORMAT: Provider response exceeded maximum allowed size.")
+                raw = raw_bytes.decode("utf-8", errors="replace")
+            else:
+                raw = str(raw_bytes)
+                if len(raw) > _MAX_RESPONSE_BYTES:
+                    raise ValueError("INVALID_FORMAT: Provider response exceeded maximum allowed size.")
 
         stripped = raw.lstrip()
         if stripped.startswith("<"):
@@ -438,9 +454,27 @@ class OpenAICompatibleProvider(IntentProvider):
 
         tool_calls = msg.get("tool_calls") or []
         if tool_calls:
+            if not isinstance(tool_calls, list) or len(tool_calls) > _MAX_TOOL_CALLS:
+                return ProviderResponse(
+                    provider_name=self.name,
+                    error_en="Rejected invalid or oversized tool_calls list returned by AI.",
+                    error_fa="لیست ابزارهای بازگشتی از هوش مصنوعی نامعتبر یا بیش از حد مجاز بود.",
+                )
             intents: List[RecognizedIntent] = []
             for tc in tool_calls:
-                fn = (tc or {}).get("function") or {}
+                if not isinstance(tc, dict):
+                    return ProviderResponse(
+                        provider_name=self.name,
+                        error_en="Rejected malformed tool call entry returned by AI.",
+                        error_fa="ساختار ابزار بازگشتی از هوش مصنوعی نامعتبر است.",
+                    )
+                fn = tc.get("function") or {}
+                if not isinstance(fn, dict):
+                    return ProviderResponse(
+                        provider_name=self.name,
+                        error_en="Rejected malformed tool call function returned by AI.",
+                        error_fa="ساختار تابع ابزار بازگشتی نامعتبر است.",
+                    )
                 tool_name = str(fn.get("name", ""))
                 cap = registry.get_by_tool_name(tool_name)
                 if cap is None:

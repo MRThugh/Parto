@@ -44,10 +44,11 @@ from .models import (
     VerificationStatus,
 )
 from .normalization import InputNormalizer
+from .persistence import ConversationRepository
 from .planner import ActionPlanner
 from .recognizer import IntentRecognizer
 from .registry import CapabilityRegistry, get_capability_registry
-from .security import PromptSecurityGuard
+from .security import PromptSecurityGuard, redact_secrets
 from .validator import PermissionValidator
 from .verifier import ResultVerifier
 
@@ -80,11 +81,14 @@ class ConversationManager:
         permissions: Optional[AgentPermissions] = None,
         provider: Optional[Any] = None,
         image_provider: Optional[ImageGenerationProvider] = None,
+        repository: Optional[ConversationRepository] = None,
+        auto_load: bool = True,
     ):
         self.registry = registry or get_capability_registry()
         self.permissions = permissions or AgentPermissions()
         self.provider = provider
         self.image_workflow = ImageWorkflowCoordinator(image_provider or NullImageProvider())
+        self.repository: Optional[ConversationRepository] = repository
 
         self.normalizer = InputNormalizer()
         self.recognizer = IntentRecognizer()
@@ -106,10 +110,49 @@ class ConversationManager:
         self.domain_mode: AssistantDomainMode = AssistantDomainMode.AUTO
         self._cancel_event = threading.Event()
 
-    # --- Multi-session management ---
+        if self.repository is not None and auto_load:
+            self.load_from_repository()
+
+    # --- Multi-session & Persistence management ---
     @property
     def active_session(self) -> ConversationSession:
         return self._sessions[self._active_session_id]
+
+    def _activate_session(self, sess: ConversationSession) -> None:
+        self._active_session_id = sess.session_id
+        self.messages = sess.messages
+        self.pending_plan = sess.pending_plan
+        self.active_form = sess.active_form
+        self.domain_mode = sess.domain_mode
+        self.context_manager.restore_state(sess.context_state)
+        self._pending_upload_consent = False
+        if sess.active_preview is not None and getattr(sess.active_preview, "image_bytes", b""):
+            if hasattr(self.image_workflow, "register_preview"):
+                self.image_workflow.register_preview(sess.active_preview)
+            else:
+                self.image_workflow._previews[sess.active_preview.preview_id] = sess.active_preview
+
+    def load_from_repository(self) -> int:
+        if self.repository is None:
+            return 0
+        summaries = self.repository.list_conversations()
+        loaded: Dict[str, ConversationSession] = {}
+        last_sid: Optional[str] = None
+        for item in summaries:
+            sid = str(item.get("session_id") or "")
+            if not sid:
+                continue
+            sess = self.repository.load_conversation(sid)
+            if sess is not None:
+                loaded[sess.session_id] = sess
+                last_sid = sess.session_id
+        if loaded and last_sid is not None:
+            self._sessions = loaded
+            self._activate_session(loaded[last_sid])
+            return len(loaded)
+        # No persisted conversations yet -> persist initial default session
+        self.repository.save_conversation(self.active_session)
+        return 0
 
     def list_sessions(self) -> List[ConversationSession]:
         return sorted(self._sessions.values(), key=lambda s: s.created_at)
@@ -117,39 +160,42 @@ class ConversationManager:
     def create_session(self, title: Optional[str] = None, switch: bool = True) -> ConversationSession:
         self._sync_to_active_session()
         idx = len(self._sessions) + 1
-        sess = ConversationSession(title=title or f"Session {idx}")
+        clean_title = redact_secrets(title.strip()) if isinstance(title, str) and title.strip() else f"Session {idx}"
+        sess = ConversationSession(title=clean_title)
         self._sessions[sess.session_id] = sess
+        if self.repository is not None:
+            self.repository.save_conversation(sess)
         if switch:
             self.switch_session(sess.session_id)
         return sess
+
+    def rename_session(self, session_id: str, new_title: str) -> bool:
+        sess = self._sessions.get(session_id)
+        cleaned = redact_secrets((new_title or "").strip())[:120]
+        if sess is None or not cleaned:
+            return False
+        sess.title = cleaned
+        sess.updated_at = time.time()
+        if self.repository is not None:
+            self.repository.update_conversation(sess)
+        return True
 
     def switch_session(self, session_id: str) -> bool:
         if session_id not in self._sessions:
             return False
         self._sync_to_active_session()
-        self._active_session_id = session_id
-        sess = self._sessions[session_id]
-        self.messages = sess.messages
-        self.pending_plan = sess.pending_plan
-        self.active_form = sess.active_form
-        self.domain_mode = sess.domain_mode
-        self.context_manager.restore_state(sess.context_state)
-        self._pending_upload_consent = False
+        self._activate_session(self._sessions[session_id])
         return True
 
     def delete_session(self, session_id: str) -> bool:
         if session_id not in self._sessions or len(self._sessions) <= 1:
             return False
         del self._sessions[session_id]
+        if self.repository is not None:
+            self.repository.delete_conversation(session_id)
         if self._active_session_id == session_id:
             next_id = next(iter(self._sessions))
-            self._active_session_id = next_id
-            sess = self._sessions[next_id]
-            self.messages = sess.messages
-            self.pending_plan = sess.pending_plan
-            self.active_form = sess.active_form
-            self.domain_mode = sess.domain_mode
-            self.context_manager.restore_state(sess.context_state)
+            self._activate_session(self._sessions[next_id])
         return True
 
     def _sync_to_active_session(self) -> None:
@@ -162,6 +208,8 @@ class ConversationManager:
         sess.domain_mode = self.domain_mode
         sess.context_state = self.context_manager.export_state()
         sess.updated_at = time.time()
+        if self.repository is not None:
+            self.repository.save_conversation(sess)
 
     # --- Configuration & Control ---
     def set_provider(self, provider: Optional[Any]) -> None:
@@ -335,8 +383,12 @@ class ConversationManager:
             domain_mode=prepared.domain_mode.value,
         )
         self.messages.append(user_msg)
-        if len(self.messages) == 1 and prepared.raw_text.strip():
-            self.active_session.title = prepared.raw_text.strip()[:36]
+        if (
+            len(self.messages) == 1
+            and prepared.raw_text.strip()
+            and (not self.active_session.title or self.active_session.title.startswith("Session "))
+        ):
+            self.active_session.title = redact_secrets(prepared.raw_text.strip()[:36])
 
         if prepared.cancelled or (cancel_event is not None and cancel_event.is_set()):
             self.context_manager.pending_clarification = None
@@ -479,6 +531,7 @@ class ConversationManager:
             language=language,
             provider_name=provider_name,
             domain_mode=self.domain_mode,
+            original_request=raw_text,
         )
 
         # Layer 7: Permission, Precondition & Privacy Validation
@@ -670,6 +723,11 @@ class ConversationManager:
             params["style"] = art.style
         if art.mode == "create" and art.aspect_ratio:
             params["aspect_ratio"] = art.aspect_ratio
+        # Clean up previous unaccepted preview temp file before generating a new attempt
+        if not art.accepted:
+            self.image_workflow.reject_preview(preview_id)
+            if self.active_session.active_preview and self.active_session.active_preview.preview_id == preview_id:
+                self.active_session.active_preview = None
         ctx = self.context_manager.build_context(document, canvas)
         plan = self.planner.build_plan([RecognizedIntent(cid, params)], ctx, language=language, provider_name="image_gen")
         return self._run_plan(plan, document, canvas, None, language, None, requested_intent=art.prompt)

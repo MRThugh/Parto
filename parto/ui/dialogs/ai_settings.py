@@ -10,9 +10,9 @@ Author: Ali Kamrani (MRThugh)
 
 from __future__ import annotations
 import threading
-from typing import Optional
+from typing import Optional, Set
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import Qt, QThread, QTimer, Signal, Slot
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -41,7 +41,7 @@ from ...intent.providers import (
     get_provider_preset,
     list_supported_providers,
 )
-from ...intent.security import AIPreferences, CredentialStore, ImageGenPreferences
+from ...intent.security import AIPreferences, CredentialStore, ImageGenPreferences, redact_secrets
 from ...localization import get_localization_manager, t
 from ...themes.manager import get_theme_manager
 
@@ -67,23 +67,29 @@ class _ConnectionProbeThread(QThread):
         self.cancel_event = threading.Event()
 
     def run(self) -> None:
-        if self._prefs.mode == "ai":
-            preset = get_provider_preset(self._prefs.provider_type)
-            key_override = self._pending_key_input.strip() or None
-            provider = OpenAICompatibleProvider(
-                endpoint_url=self._prefs.endpoint_url,
-                model=self._prefs.model,
-                credential_store=self._cred_store,
-                api_key_override=key_override,
-                timeout_seconds=self._prefs.timeout_seconds,
-                provider_type=self._prefs.provider_type,
-                requires_api_key=preset.requires_api_key,
-                allow_saved_key_fallback=not self._key_cleared,
-            )
-        else:
-            provider = NativeIntentProvider()
-        ok, msg_en, msg_fa = provider.test_connection(cancel_event=self.cancel_event)
-        self.probe_done.emit(ok, msg_en, msg_fa)
+        try:
+            if self._prefs.mode == "ai":
+                preset = get_provider_preset(self._prefs.provider_type)
+                key_override = self._pending_key_input.strip() or None
+                provider = OpenAICompatibleProvider(
+                    endpoint_url=self._prefs.endpoint_url,
+                    model=self._prefs.model,
+                    credential_store=self._cred_store,
+                    api_key_override=key_override,
+                    timeout_seconds=self._prefs.timeout_seconds,
+                    provider_type=self._prefs.provider_type,
+                    requires_api_key=preset.requires_api_key,
+                    allow_saved_key_fallback=not self._key_cleared,
+                )
+            else:
+                provider = NativeIntentProvider()
+            ok, msg_en, msg_fa = provider.test_connection(cancel_event=self.cancel_event)
+            if not self.isInterruptionRequested():
+                self.probe_done.emit(ok, msg_en, msg_fa)
+        except Exception as exc:
+            err = redact_secrets(str(exc), extra_secrets=[self._pending_key_input])
+            if not self.isInterruptionRequested():
+                self.probe_done.emit(False, f"Connection probe failed: {err}", f"آزمایش اتصال ناموفق بود: {err}")
 
 
 class _ImageGenProbeThread(QThread):
@@ -107,14 +113,20 @@ class _ImageGenProbeThread(QThread):
         self.cancel_event = threading.Event()
 
     def run(self) -> None:
-        provider = create_image_provider_from_preferences(self._img_prefs, self._cred_store)
-        if hasattr(provider, "_api_key_override"):
-            if self._pending_key_input.strip():
-                provider._api_key_override = self._pending_key_input.strip()
-            elif self._key_cleared:
-                provider._api_key_override = ""
-        ok, msg_en, msg_fa = provider.test_connection(cancel_event=self.cancel_event)
-        self.probe_done.emit(ok, msg_en, msg_fa)
+        try:
+            provider = create_image_provider_from_preferences(self._img_prefs, self._cred_store)
+            if hasattr(provider, "_api_key_override"):
+                if self._pending_key_input.strip():
+                    provider._api_key_override = self._pending_key_input.strip()
+                elif self._key_cleared:
+                    provider._api_key_override = ""
+            ok, msg_en, msg_fa = provider.test_connection(cancel_event=self.cancel_event)
+            if not self.isInterruptionRequested():
+                self.probe_done.emit(ok, msg_en, msg_fa)
+        except Exception as exc:
+            err = redact_secrets(str(exc), extra_secrets=[self._pending_key_input])
+            if not self.isInterruptionRequested():
+                self.probe_done.emit(False, f"Image connection probe failed: {err}", f"آزمایش اتصال سرویس تصویر ناموفق بود: {err}")
 
 
 class AISettingsDialog(QDialog):
@@ -139,6 +151,13 @@ class AISettingsDialog(QDialog):
         self._img_key_visible = False
         self._probe_thread: Optional[_ConnectionProbeThread] = None
         self._img_probe_thread: Optional[_ImageGenProbeThread] = None
+        self._active_probes: Set[QThread] = set()
+        self._probe_timer = QTimer(self)
+        self._probe_timer.setSingleShot(True)
+        self._probe_timer.timeout.connect(self._on_probe_timeout)
+        self._img_probe_timer = QTimer(self)
+        self._img_probe_timer.setSingleShot(True)
+        self._img_probe_timer.timeout.connect(self._on_img_probe_timeout)
         self._loading = False
 
         self.setModal(True)
@@ -626,17 +645,28 @@ class AISettingsDialog(QDialog):
         prefs = self._collect_preferences()
         if self.cb_enable_ai.isChecked() and self.combo_mode.currentData() == "ai":
             prefs.mode = "ai"
-        self._probe_thread = _ConnectionProbeThread(
+        thread = _ConnectionProbeThread(
             prefs=prefs,
             credential_store=self._cred_store,
             pending_key_input=self.edit_api_key.text(),
             key_cleared=self._key_cleared,
             parent=self,
         )
-        self._probe_thread.probe_done.connect(self._on_probe_done)
-        self._probe_thread.start()
+        self._probe_thread = thread
+        self._active_probes.add(thread)
+        thread.probe_done.connect(self._on_probe_done)
+        thread.finished.connect(self._on_probe_thread_finished)
+        self._probe_timer.start(int(max(5.0, float(prefs.timeout_seconds) + 5.0) * 1000))
+        thread.start()
+
+    def _on_probe_timeout(self) -> None:
+        if self._probe_thread is not None and self._probe_thread.isRunning():
+            self._probe_thread.cancel_event.set()
+            self._probe_thread.requestInterruption()
+        self._on_probe_done(False, "Connection probe timed out.", "زمان آزمایش اتصال به پایان رسید.")
 
     def _on_probe_done(self, ok: bool, msg_en: str, msg_fa: str) -> None:
+        self._probe_timer.stop()
         self.btn_test.setEnabled(True)
         is_fa = get_localization_manager().current_locale.startswith("fa")
         msg = msg_fa if is_fa else msg_en
@@ -654,17 +684,28 @@ class AISettingsDialog(QDialog):
         self.lbl_img_test_status.setText(t("dialog.ai_settings.testing", default="Testing connection..."))
 
         img_prefs = self._collect_image_preferences()
-        self._img_probe_thread = _ImageGenProbeThread(
+        thread = _ImageGenProbeThread(
             img_prefs=img_prefs,
             credential_store=self._cred_store,
             pending_key_input=self.edit_img_api_key.text(),
             key_cleared=self._img_key_cleared,
             parent=self,
         )
-        self._img_probe_thread.probe_done.connect(self._on_img_probe_done)
-        self._img_probe_thread.start()
+        self._img_probe_thread = thread
+        self._active_probes.add(thread)
+        thread.probe_done.connect(self._on_img_probe_done)
+        thread.finished.connect(self._on_probe_thread_finished)
+        self._img_probe_timer.start(int(max(5.0, float(img_prefs.timeout_seconds) + 5.0) * 1000))
+        thread.start()
+
+    def _on_img_probe_timeout(self) -> None:
+        if self._img_probe_thread is not None and self._img_probe_thread.isRunning():
+            self._img_probe_thread.cancel_event.set()
+            self._img_probe_thread.requestInterruption()
+        self._on_img_probe_done(False, "Image connection probe timed out.", "زمان آزمایش اتصال سرویس تصویر به پایان رسید.")
 
     def _on_img_probe_done(self, ok: bool, msg_en: str, msg_fa: str) -> None:
+        self._img_probe_timer.stop()
         self.btn_test_img.setEnabled(True)
         is_fa = get_localization_manager().current_locale.startswith("fa")
         msg = msg_fa if is_fa else msg_en
@@ -672,6 +713,18 @@ class AISettingsDialog(QDialog):
         color = "#16a34a" if ok else pal.get("danger", "#ef4444")
         self.lbl_img_test_status.setStyleSheet(f"color: {color}; font-weight: 500;")
         self.lbl_img_test_status.setText(msg)
+
+    @Slot()
+    def _on_probe_thread_finished(self) -> None:
+        thread = self.sender()
+        if isinstance(thread, QThread):
+            thread.wait(50)
+            self._active_probes.discard(thread)
+            if self._probe_thread is thread:
+                self._probe_thread = None
+            if self._img_probe_thread is thread:
+                self._img_probe_thread = None
+            thread.deleteLater()
 
     def retranslate_ui(self) -> None:
         lm = get_localization_manager()
@@ -744,10 +797,17 @@ class AISettingsDialog(QDialog):
         self._refresh_img_key_placeholder()
 
     def closeEvent(self, event) -> None:
-        if self._probe_thread is not None and self._probe_thread.isRunning():
-            self._probe_thread.cancel_event.set()
-            self._probe_thread.wait(500)
-        if self._img_probe_thread is not None and self._img_probe_thread.isRunning():
-            self._img_probe_thread.cancel_event.set()
-            self._img_probe_thread.wait(500)
+        self._probe_timer.stop()
+        self._img_probe_timer.stop()
+        for thread in list(self._active_probes):
+            if hasattr(thread, "cancel_event"):
+                thread.cancel_event.set()
+            thread.requestInterruption()
+            if thread.isRunning():
+                thread.quit()
+            thread.wait(800)
+            self._active_probes.discard(thread)
+            thread.deleteLater()
+        self._probe_thread = None
+        self._img_probe_thread = None
         super().closeEvent(event)

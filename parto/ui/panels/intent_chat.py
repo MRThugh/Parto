@@ -15,9 +15,9 @@ import io
 import os
 import re
 import threading
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Set
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import Qt, QThread, QTimer, Signal, Slot
 from PySide6.QtGui import QColor, QImage, QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -29,8 +29,10 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
@@ -43,7 +45,7 @@ from PySide6.QtWidgets import (
 )
 
 from ...intent.conversation import ConversationManager, PreparedTurn
-from ...intent.image_gen import create_image_provider_from_preferences
+from ...intent.image_gen import create_image_provider_from_preferences, validate_image_bytes
 from ...intent.models import (
     AssistantDomainMode,
     ClarificationForm,
@@ -55,6 +57,7 @@ from ...intent.models import (
     IntentStatus,
     ParameterProvenance,
 )
+from ...intent.persistence import ConversationRepository, JsonConversationRepository
 from ...intent.providers import create_provider_from_preferences
 from ...intent.security import (
     AIPreferences,
@@ -62,6 +65,8 @@ from ...intent.security import (
     CredentialStore,
     ImageGenPreferences,
     ImageGenPreferencesStore,
+    is_safe_reference_file,
+    redact_secrets,
 )
 from ...localization import get_localization_manager, t
 from ...resources.icons import get_parto_icon
@@ -124,10 +129,12 @@ class _MultilinePromptEdit(QPlainTextEdit):
 class _IntentPrepareThread(QThread):
     """Runs Layers 2-3 (+ optional external AI HTTP call) strictly off the Qt UI thread."""
 
-    turn_prepared = Signal(object)
+    turn_prepared = Signal(int, object)
+    failed = Signal(int, str)
 
     def __init__(
         self,
+        run_id: int,
         conversation: ConversationManager,
         raw_text: str,
         context_snapshot: Any,
@@ -135,32 +142,45 @@ class _IntentPrepareThread(QThread):
         parent: Optional[QWidget] = None,
     ):
         super().__init__(parent)
+        self._run_id = run_id
         self._conversation = conversation
         self._raw_text = raw_text
         self._context = context_snapshot
         self._cancel_event = cancel_event
 
     def run(self) -> None:
-        prepared = self._conversation.prepare_turn(
-            raw_text=self._raw_text,
-            context=self._context,
-            cancel_event=self._cancel_event,
-        )
-        self.turn_prepared.emit(prepared)
+        try:
+            prepared = self._conversation.prepare_turn(
+                raw_text=self._raw_text,
+                context=self._context,
+                cancel_event=self._cancel_event,
+            )
+            if not self.isInterruptionRequested():
+                self.turn_prepared.emit(self._run_id, prepared)
+        except Exception as exc:
+            if not self.isInterruptionRequested():
+                self.failed.emit(self._run_id, redact_secrets(str(exc)))
 
 
 class _AsyncCallableThread(QThread):
     """Runs blocking image generation/edit calls off the Qt UI thread."""
 
-    completed = Signal(object)
+    completed = Signal(int, object)
+    failed = Signal(int, str)
 
-    def __init__(self, fn: Callable[[], ExecutionOutcome], parent: Optional[QWidget] = None):
+    def __init__(self, run_id: int, fn: Callable[[], ExecutionOutcome], parent: Optional[QWidget] = None):
         super().__init__(parent)
+        self._run_id = run_id
         self._fn = fn
 
     def run(self) -> None:
-        outcome = self._fn()
-        self.completed.emit(outcome)
+        try:
+            outcome = self._fn()
+            if not self.isInterruptionRequested():
+                self.completed.emit(self._run_id, outcome)
+        except Exception as exc:
+            if not self.isInterruptionRequested():
+                self.failed.emit(self._run_id, redact_secrets(str(exc)))
 
 
 class _ClarificationFormWidget(QFrame):
@@ -782,6 +802,7 @@ class IntentChatDock(QDockWidget):
         credential_store: Optional[CredentialStore] = None,
         parent: Optional[QWidget] = None,
         img_prefs_store: Optional[ImageGenPreferencesStore] = None,
+        repository: Optional[ConversationRepository] = None,
     ):
         super().__init__(t("panel.intent.title", default="Command Assistant"), parent or main_window)
         self.setObjectName("IntentChatDock")
@@ -792,6 +813,9 @@ class IntentChatDock(QDockWidget):
         self.prefs_store = prefs_store or AIPreferencesStore()
         self.img_prefs_store = img_prefs_store or ImageGenPreferencesStore(base_dir=self.prefs_store.base_dir)
         self.credential_store = credential_store or CredentialStore()
+        self.repository: ConversationRepository = repository or JsonConversationRepository(
+            os.path.join(self.prefs_store.base_dir, "conversations")
+        )
         self.preferences: AIPreferences = self.prefs_store.load()
         self.image_preferences: ImageGenPreferences = self.img_prefs_store.load()
 
@@ -801,10 +825,18 @@ class IntentChatDock(QDockWidget):
             permissions=self.preferences.permissions,
             provider=provider,
             image_provider=img_provider,
+            repository=self.repository,
+            auto_load=True,
         )
 
         self._worker: Optional[_IntentPrepareThread] = None
         self._async_exec_thread: Optional[_AsyncCallableThread] = None
+        self._active_threads: Set[QThread] = set()
+        self._run_seq: int = 0
+        self._timed_out_run_ids: Set[int] = set()
+        self._request_timer = QTimer(self)
+        self._request_timer.setSingleShot(True)
+        self._request_timer.timeout.connect(self._on_request_timeout)
         self._cancel_event = threading.Event()
         self._bubbles: List[_IntentBubble] = []
         self._extra_cards: List[QWidget] = []
@@ -814,6 +846,8 @@ class IntentChatDock(QDockWidget):
         self._last_user_prompt: str = ""
 
         self._init_ui()
+        self._sync_domain_combo_from_session()
+        self._rebuild_feed_from_session()
         self.retranslate_ui()
         self._apply_theme()
         get_theme_manager().theme_changed.connect(self._on_theme_changed)
@@ -825,7 +859,7 @@ class IntentChatDock(QDockWidget):
         root.setContentsMargins(8, 8, 8, 8)
         root.setSpacing(6)
 
-        # Header Row 1: Session selector + New Chat + Quick Undo/Redo + Clear + Settings
+        # Header Row 1: Session selector + New/Rename/Delete + Quick Undo/Redo + Clear + Settings
         header = QHBoxLayout()
         header.setSpacing(4)
 
@@ -839,6 +873,18 @@ class IntentChatDock(QDockWidget):
         self.btn_new_session.setCursor(Qt.PointingHandCursor)
         self.btn_new_session.clicked.connect(self._on_new_session)
         header.addWidget(self.btn_new_session)
+
+        self.btn_rename_session = QPushButton("✎", self)
+        self.btn_rename_session.setMaximumWidth(28)
+        self.btn_rename_session.setCursor(Qt.PointingHandCursor)
+        self.btn_rename_session.clicked.connect(self._on_rename_session)
+        header.addWidget(self.btn_rename_session)
+
+        self.btn_delete_session = QPushButton("🗑", self)
+        self.btn_delete_session.setMaximumWidth(28)
+        self.btn_delete_session.setCursor(Qt.PointingHandCursor)
+        self.btn_delete_session.clicked.connect(self._on_delete_session)
+        header.addWidget(self.btn_delete_session)
 
         self.btn_undo = QPushButton(self)
         self.btn_undo.setCursor(Qt.PointingHandCursor)
@@ -961,6 +1007,26 @@ class IntentChatDock(QDockWidget):
         ic = get_theme_manager().get_icon_color()
         self.btn_settings.setIcon(get_parto_icon("adjust", ic, 14))
 
+    def _is_busy(self) -> bool:
+        return any(th.isRunning() for th in list(self._active_threads))
+
+    def _update_session_buttons_state(self) -> None:
+        busy = self._is_busy()
+        session_count = len(self.conversation.list_sessions())
+        self.combo_session.setEnabled(not busy)
+        self.btn_new_session.setEnabled(not busy)
+        self.btn_rename_session.setEnabled(not busy)
+        self.btn_delete_session.setEnabled((not busy) and session_count > 1)
+        self.btn_clear.setEnabled(not busy)
+        self.combo_domain.setEnabled(not busy)
+
+    def _sync_domain_combo_from_session(self) -> None:
+        dom_idx = self.combo_domain.findData(self.conversation.domain_mode.value)
+        if dom_idx >= 0:
+            self.combo_domain.blockSignals(True)
+            self.combo_domain.setCurrentIndex(dom_idx)
+            self.combo_domain.blockSignals(False)
+
     def _refresh_sessions_combo(self) -> None:
         self.combo_session.blockSignals(True)
         try:
@@ -974,22 +1040,61 @@ class IntentChatDock(QDockWidget):
             self.combo_session.setCurrentIndex(active_idx)
         finally:
             self.combo_session.blockSignals(False)
+        self._update_session_buttons_state()
 
     def _on_new_session(self) -> None:
+        if self._is_busy():
+            return
         self.conversation.create_session()
         self._refresh_sessions_combo()
+        self._sync_domain_combo_from_session()
         self._rebuild_feed_from_session()
 
+    def _on_rename_session(self) -> None:
+        if self._is_busy():
+            return
+        sess = self.conversation.active_session
+        new_title, ok = QInputDialog.getText(
+            self,
+            t("panel.intent.rename_session", default="Rename Chat"),
+            t("panel.intent.rename_session_prompt", default="Enter a new name for this conversation:"),
+            QLineEdit.Normal,
+            sess.title,
+        )
+        if ok and new_title.strip():
+            if self.conversation.rename_session(sess.session_id, new_title.strip()):
+                self._refresh_sessions_combo()
+
+    def _on_delete_session(self) -> None:
+        if self._is_busy():
+            return
+        sessions = self.conversation.list_sessions()
+        if len(sessions) <= 1:
+            return
+        sess = self.conversation.active_session
+        ans = QMessageBox.question(
+            self,
+            t("panel.intent.delete_session", default="Delete Chat"),
+            t("panel.intent.delete_session_confirm", title=sess.title, default=f"Delete conversation '{sess.title}'?"),
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if ans == QMessageBox.Yes:
+            if self.conversation.delete_session(sess.session_id):
+                self._refresh_sessions_combo()
+                self._sync_domain_combo_from_session()
+                self._rebuild_feed_from_session()
+
     def _on_session_changed(self, idx: int) -> None:
+        if self._is_busy():
+            self._refresh_sessions_combo()
+            return
         sid = self.combo_session.itemData(idx)
         if sid and sid != self.conversation.active_session.session_id:
             if self.conversation.switch_session(str(sid)):
+                self._sync_domain_combo_from_session()
                 self._rebuild_feed_from_session()
-                dom_idx = self.combo_domain.findData(self.conversation.domain_mode.value)
-                if dom_idx >= 0:
-                    self.combo_domain.blockSignals(True)
-                    self.combo_domain.setCurrentIndex(dom_idx)
-                    self.combo_domain.blockSignals(False)
+                self._update_session_buttons_state()
 
     def _on_domain_changed(self) -> None:
         val = str(self.combo_domain.currentData() or "auto")
@@ -1060,13 +1165,86 @@ class IntentChatDock(QDockWidget):
         brush = getattr(mw, "tool_brush", None) if mw else None
         return canvas, brush
 
+    def _request_timeout_ms(self) -> int:
+        base_sec = max(float(self.preferences.timeout_seconds), float(self.image_preferences.timeout_seconds), 15.0)
+        return int((base_sec + 10.0) * 1000)
+
+    def _start_prepare_worker(self, text: str, ctx_snap: Any) -> None:
+        self._run_seq += 1
+        run_id = self._run_seq
+        worker = _IntentPrepareThread(
+            run_id=run_id,
+            conversation=self.conversation,
+            raw_text=text,
+            context_snapshot=ctx_snap,
+            cancel_event=self._cancel_event,
+            parent=self,
+        )
+        self._worker = worker
+        self._active_threads.add(worker)
+        worker.turn_prepared.connect(self._on_turn_prepared)
+        worker.failed.connect(self._on_worker_error)
+        worker.finished.connect(self._on_worker_thread_finished)
+        self._request_timer.start(self._request_timeout_ms())
+        worker.start()
+
+    def _start_async_exec_worker(self, fn: Callable[[], ExecutionOutcome]) -> None:
+        self._run_seq += 1
+        run_id = self._run_seq
+        thread = _AsyncCallableThread(run_id=run_id, fn=fn, parent=self)
+        self._async_exec_thread = thread
+        self._active_threads.add(thread)
+        thread.completed.connect(self._on_async_exec_done)
+        thread.failed.connect(self._on_worker_error)
+        thread.finished.connect(self._on_worker_thread_finished)
+        self._request_timer.start(self._request_timeout_ms())
+        thread.start()
+
+    @Slot()
+    def _on_worker_thread_finished(self) -> None:
+        thread = self.sender()
+        if isinstance(thread, QThread):
+            thread.wait(50)
+            self._active_threads.discard(thread)
+            if self._worker is thread:
+                self._worker = None
+            if self._async_exec_thread is thread:
+                self._async_exec_thread = None
+            thread.deleteLater()
+            if not self._is_busy():
+                self._set_busy(False)
+            self._update_session_buttons_state()
+
+    def _on_request_timeout(self) -> None:
+        self._timed_out_run_ids.add(self._run_seq)
+        self.cancel_active_request()
+        for th in list(self._active_threads):
+            th.requestInterruption()
+        self._set_busy(False)
+        self.lbl_busy.setText(t("panel.intent.processing", default="Processing command..."))
+        msg = t("panel.intent.timeout_cancelled", default="Request timed out and was cancelled safely.")
+        self._append_bubble(role="assistant", text=msg, status=IntentStatus.CANCELLED)
+
+    def _on_worker_error(self, run_id: int, error_text: str) -> None:
+        self._request_timer.stop()
+        if run_id in self._timed_out_run_ids:
+            return
+        self._set_busy(False)
+        self.lbl_busy.setText(t("panel.intent.processing", default="Processing command..."))
+        safe_err = redact_secrets(error_text or "Unexpected error")
+        self._append_bubble(
+            role="assistant",
+            text=safe_err,
+            status=IntentStatus.FAILED,
+            retry_prompt=self._last_user_prompt or None,
+        )
+        self._refresh_sessions_combo()
+
     def send_current_input(self) -> None:
         text = self.input_edit.text().strip()
         if not text:
             return
-        if self._worker is not None and self._worker.isRunning():
-            return
-        if self._async_exec_thread is not None and self._async_exec_thread.isRunning():
+        if self._is_busy():
             return
 
         edit_idx = self._editing_message_index
@@ -1076,6 +1254,7 @@ class IntentChatDock(QDockWidget):
             self.conversation.pending_plan = None
             self.conversation.active_form = None
             self.conversation.context_manager.pending_clarification = None
+            self.conversation._sync_to_active_session()
             self._rebuild_feed_from_session()
 
         self._last_user_prompt = text
@@ -1087,18 +1266,12 @@ class IntentChatDock(QDockWidget):
         ctx_snap = self.conversation.context_manager.build_context(self.document, canvas, brush)
         self._cancel_event = threading.Event()
         self._set_busy(True)
+        self._start_prepare_worker(text, ctx_snap)
 
-        self._worker = _IntentPrepareThread(
-            conversation=self.conversation,
-            raw_text=text,
-            context_snapshot=ctx_snap,
-            cancel_event=self._cancel_event,
-            parent=self,
-        )
-        self._worker.turn_prepared.connect(self._on_turn_prepared)
-        self._worker.start()
-
-    def _on_turn_prepared(self, prepared: PreparedTurn) -> None:
+    def _on_turn_prepared(self, run_id: int, prepared: PreparedTurn) -> None:
+        self._request_timer.stop()
+        if run_id in self._timed_out_run_ids:
+            return
         canvas, brush = self._get_canvas_and_brush()
         att = self._attachment_path
         self._clear_attachment()
@@ -1119,9 +1292,7 @@ class IntentChatDock(QDockWidget):
                     attachment_path=att,
                 )
 
-            self._async_exec_thread = _AsyncCallableThread(_run_gen, parent=self)
-            self._async_exec_thread.completed.connect(self._on_async_exec_done)
-            self._async_exec_thread.start()
+            self._start_async_exec_worker(_run_gen)
             return
 
         self._set_busy(False)
@@ -1137,17 +1308,23 @@ class IntentChatDock(QDockWidget):
         self._display_outcome(outcome)
         self._refresh_sessions_combo()
 
-    def _on_async_exec_done(self, outcome: ExecutionOutcome) -> None:
+    def _on_async_exec_done(self, run_id: int, outcome: ExecutionOutcome) -> None:
+        self._request_timer.stop()
+        if run_id in self._timed_out_run_ids:
+            return
         self._set_busy(False)
         self.lbl_busy.setText(t("panel.intent.processing", default="Processing command..."))
         self._display_outcome(outcome)
         self._refresh_sessions_combo()
 
     def cancel_active_request(self) -> None:
+        self._request_timer.stop()
         self._cancel_event.set()
         self.conversation.request_cancel()
 
     def confirm_pending_plan(self) -> None:
+        if self._is_busy():
+            return
         canvas, brush = self._get_canvas_and_brush()
         outcome = self.conversation.confirm_pending(
             document=self.document,
@@ -1156,12 +1333,18 @@ class IntentChatDock(QDockWidget):
             cancel_event=threading.Event(),
         )
         self._display_outcome(outcome)
+        self._refresh_sessions_combo()
 
     def cancel_pending_plan(self) -> None:
+        if self._is_busy():
+            return
         outcome = self.conversation.cancel_pending()
         self._display_outcome(outcome)
+        self._refresh_sessions_combo()
 
     def _on_form_submitted(self, submission: FormSubmission) -> None:
+        if self._is_busy():
+            return
         canvas, brush = self._get_canvas_and_brush()
         lang = self.conversation.normalizer.detect_language(self._last_user_prompt)
         outcome = self.conversation.submit_clarification_form(
@@ -1176,38 +1359,53 @@ class IntentChatDock(QDockWidget):
             return
         self._active_form_widget = None
         self._display_outcome(outcome)
+        self._refresh_sessions_combo()
 
     def _on_form_cancelled(self, _form_id: str) -> None:
+        if self._is_busy():
+            return
         self._active_form_widget = None
         outcome = self.conversation.cancel_clarification_form()
         self._display_outcome(outcome)
+        self._refresh_sessions_combo()
 
     def _on_preview_import(self, preview_id: str, target_mode: str) -> None:
+        if self._is_busy():
+            return
         outcome = self.conversation.accept_image_preview(preview_id, self.document, target_mode=target_mode)
         self._display_outcome(outcome)
+        self._refresh_sessions_combo()
 
     def _on_preview_regenerate(self, preview_id: str) -> None:
+        if self._is_busy():
+            return
         canvas, _ = self._get_canvas_and_brush()
+        self._cancel_event = threading.Event()
         self._set_busy(True)
         self.lbl_busy.setText(t("panel.intent.generating_image", default="Regenerating image preview..."))
 
         def _regen() -> ExecutionOutcome:
             return self.conversation.regenerate_image_preview(preview_id, self.document, canvas=canvas)
 
-        self._async_exec_thread = _AsyncCallableThread(_regen, parent=self)
-        self._async_exec_thread.completed.connect(self._on_async_exec_done)
-        self._async_exec_thread.start()
+        self._start_async_exec_worker(_regen)
 
     def _on_preview_reject(self, preview_id: str) -> None:
+        if self._is_busy():
+            return
         outcome = self.conversation.reject_image_preview(preview_id)
         self._display_outcome(outcome)
+        self._refresh_sessions_combo()
 
     def _on_edit_message_requested(self, msg_index: int, original_text: str) -> None:
+        if self._is_busy():
+            return
         self._editing_message_index = msg_index
         self.input_edit.setText(original_text)
         self.input_edit.setFocus()
 
     def _on_retry_prompt(self, prompt_text: str) -> None:
+        if self._is_busy():
+            return
         if prompt_text:
             self.input_edit.setText(prompt_text)
             self.send_current_input()
@@ -1293,17 +1491,64 @@ class IntentChatDock(QDockWidget):
     def _rebuild_feed_from_session(self) -> None:
         self._clear_feed_widgets()
         locale = get_localization_manager().current_locale
-        for idx, msg in enumerate(self.conversation.messages):
+        msgs = self.conversation.messages
+        last_user = ""
+        for idx, msg in enumerate(msgs):
+            if msg.role == "user":
+                last_user = msg.text
             summary = ""
             if msg.plan and msg.plan.steps:
                 summary = msg.plan.summary_fa if locale.startswith("fa") else msg.plan.summary_en
-            self._append_bubble(
+            is_last_pending_confirm = (
+                idx == len(msgs) - 1
+                and msg.role == "assistant"
+                and msg.status == IntentStatus.AWAITING_CONFIRMATION
+                and self.conversation.pending_plan is not None
+            )
+            bubble = self._append_bubble(
                 role=msg.role,
                 text=msg.text,
                 status=msg.status,
                 steps_summary=summary if summary != msg.text else "",
+                awaiting_confirmation=is_last_pending_confirm,
                 message_index=idx if msg.role == "user" else -1,
             )
+            if is_last_pending_confirm:
+                bubble.confirm_clicked.connect(self.confirm_pending_plan)
+                bubble.cancel_clicked.connect(self.cancel_pending_plan)
+        self._last_user_prompt = last_user
+
+        # Restore active clarification form if persisted
+        if self.conversation.active_form is not None:
+            form_w = _ClarificationFormWidget(self.conversation.active_form, parent=self.feed_container)
+            form_w.submitted.connect(self._on_form_submitted)
+            form_w.cancelled.connect(self._on_form_cancelled)
+            self._insert_feed_card(form_w)
+            self._active_form_widget = form_w
+
+        # Restore active image preview card if bytes or safe temp file exist
+        sess_preview = self.conversation.active_session.active_preview
+        if sess_preview is not None:
+            if not sess_preview.image_bytes and sess_preview.temp_path:
+                ok_ref, _ = is_safe_reference_file(sess_preview.temp_path)
+                if ok_ref:
+                    try:
+                        with open(sess_preview.temp_path, "rb") as f:
+                            raw = f.read()
+                        validate_image_bytes(raw)
+                        sess_preview.image_bytes = raw
+                    except Exception:
+                        pass
+            if sess_preview.image_bytes:
+                self.conversation.image_workflow.register_preview(sess_preview)
+                orig_png = None
+                if sess_preview.mode in ("edit", "inpaint") and self.document is not None:
+                    orig_png, _, _ = self.conversation.image_workflow._export_document_png(self.document)
+                prev_w = _ImagePreviewWidget(sess_preview, original_png=orig_png, parent=self.feed_container)
+                prev_w.import_requested.connect(self._on_preview_import)
+                prev_w.regenerate_requested.connect(self._on_preview_regenerate)
+                prev_w.reject_requested.connect(self._on_preview_reject)
+                self._insert_feed_card(prev_w)
 
     def _clear_feed_widgets(self) -> None:
         for b in self._bubbles:
@@ -1320,8 +1565,12 @@ class IntentChatDock(QDockWidget):
         self.busy_bar.setVisible(busy)
         self.input_edit.setEnabled(not busy)
         self.btn_send.setEnabled(not busy)
+        self.btn_attach.setEnabled(not busy)
+        self._update_session_buttons_state()
 
     def clear_conversation(self) -> None:
+        if self._is_busy():
+            return
         self.conversation.clear_history()
         self._clear_feed_widgets()
         self._refresh_sessions_combo()
@@ -1380,6 +1629,8 @@ class IntentChatDock(QDockWidget):
         self.setLayoutDirection(Qt.RightToLeft if lm.is_rtl else Qt.LeftToRight)
         self.setWindowTitle(t("panel.intent.title", default="Command Assistant"))
         self.btn_new_session.setToolTip(t("panel.intent.new_session", default="New Conversation"))
+        self.btn_rename_session.setToolTip(t("panel.intent.rename_session", default="Rename Chat"))
+        self.btn_delete_session.setToolTip(t("panel.intent.delete_session", default="Delete Chat"))
         self.btn_undo.setText(t("panel.intent.undo_short", default="Undo"))
         self.btn_redo.setText(t("panel.intent.redo_short", default="Redo"))
         self.btn_clear.setText(t("panel.intent.clear", default="Clear"))
@@ -1403,11 +1654,21 @@ class IntentChatDock(QDockWidget):
         for b in self._bubbles:
             b.retranslate_status()
 
+    def closeEvent(self, event) -> None:
+        self.shutdown()
+        super().closeEvent(event)
+
     def shutdown(self) -> None:
+        self._request_timer.stop()
+        self._cancel_event.set()
+        self.conversation.request_cancel()
         self.conversation.image_workflow.cleanup_temp_files()
-        if self._worker is not None and self._worker.isRunning():
-            self._cancel_event.set()
-            self._worker.wait(500)
-        if self._async_exec_thread is not None and self._async_exec_thread.isRunning():
-            self._cancel_event.set()
-            self._async_exec_thread.wait(500)
+        for thread in list(self._active_threads):
+            thread.requestInterruption()
+            if thread.isRunning():
+                thread.quit()
+            thread.wait(800)
+            self._active_threads.discard(thread)
+            thread.deleteLater()
+        self._worker = None
+        self._async_exec_thread = None
