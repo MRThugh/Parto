@@ -44,6 +44,8 @@ class PreparedTurn:
     provider_error_fa: Optional[str] = None
     clarification_en: Optional[str] = None
     clarification_fa: Optional[str] = None
+    unsupported_en: Optional[str] = None
+    unsupported_fa: Optional[str] = None
     cancelled: bool = False
 
 
@@ -124,19 +126,57 @@ class ConversationManager:
             )
             if ce.is_set() or getattr(resp, "cancelled", False):
                 return PreparedTurn(raw_text, norm, [], provider_name=getattr(resp, "provider_name", "ai"), cancelled=True)
-            return PreparedTurn(
-                raw_text=raw_text,
-                normalized=norm,
-                intents=list(getattr(resp, "intents", [])),
-                provider_name=getattr(resp, "provider_name", "ai"),
-                provider_error_en=getattr(resp, "error_en", None),
-                provider_error_fa=getattr(resp, "error_fa", None),
-                clarification_en=getattr(resp, "clarification_en", None),
-                clarification_fa=getattr(resp, "clarification_fa", None),
-            )
+            intents = list(getattr(resp, "intents", []))
+            pname = getattr(resp, "provider_name", "ai")
+            err_en = getattr(resp, "error_en", None)
+            err_fa = getattr(resp, "error_fa", None)
+            clar_en = getattr(resp, "clarification_en", None)
+            clar_fa = getattr(resp, "clarification_fa", None)
+        else:
+            intents = self.recognizer.recognize(norm)
+            pname = "native"
+            err_en = None
+            err_fa = None
+            clar_en = None
+            clar_fa = None
 
-        intents = self.recognizer.recognize(norm)
-        return PreparedTurn(raw_text=raw_text, normalized=norm, intents=intents, provider_name="native")
+        if not intents and not err_en and not clar_en:
+            unsupported = self.recognizer.detect_unsupported(norm)
+            if unsupported is not None:
+                return PreparedTurn(
+                    raw_text=raw_text,
+                    normalized=norm,
+                    intents=[],
+                    provider_name=pname,
+                    unsupported_en=unsupported[0],
+                    unsupported_fa=unsupported[1],
+                )
+            if self.recognizer.is_vague_request(norm):
+                return PreparedTurn(
+                    raw_text=raw_text,
+                    normalized=norm,
+                    intents=[],
+                    provider_name=pname,
+                    clarification_en=(
+                        "What change would you like me to make? For example: add a layer, adjust brightness, "
+                        "apply grayscale, resize, rotate, or undo."
+                    ),
+                    clarification_fa=(
+                        "چه تغییری روی تصویر انجام دهم؟ مثلاً: ساخت لایه جدید، افزایش نور، "
+                        "سیاه و سفید کردن، تغییر اندازه، چرخش، یا واگرد."
+                    ),
+                )
+
+        return PreparedTurn(
+            raw_text=raw_text,
+            normalized=norm,
+            intents=intents,
+            provider_name=pname,
+            provider_error_en=err_en,
+            provider_error_fa=err_fa,
+            clarification_en=clar_en,
+            clarification_fa=clar_fa,
+        )
 
     def finalize_turn(
         self,
@@ -172,6 +212,16 @@ class ConversationManager:
             self._append_assistant_outcome(outcome, prepared.normalized.language)
             return outcome
 
+        if prepared.unsupported_en:
+            self.context_manager.pending_clarification = None
+            outcome = ExecutionOutcome(
+                status=IntentStatus.FAILED,
+                message_en=prepared.unsupported_en,
+                message_fa=prepared.unsupported_fa or prepared.unsupported_en,
+            )
+            self._append_assistant_outcome(outcome, prepared.normalized.language)
+            return outcome
+
         if prepared.clarification_en and not prepared.intents:
             outcome = ExecutionOutcome(
                 status=IntentStatus.NEEDS_CLARIFICATION,
@@ -188,12 +238,12 @@ class ConversationManager:
             outcome = ExecutionOutcome(
                 status=IntentStatus.FAILED,
                 message_en=(
-                    "I couldn't map that instruction to a supported Parto command. "
-                    "Try e.g. 'add layer', 'rotate 90 cw', 'grayscale', 'opacity 50%', or 'undo'."
+                    "I couldn't recognize a supported Parto command from that phrasing. "
+                    "Try e.g. 'add a new layer', 'make the image brighter', 'black and white', 'opacity 50%', or 'undo'."
                 ),
                 message_fa=(
-                    "این دستور با قابلیت‌های پارتو تطبیق داده نشد. "
-                    "نمونه‌ها: «لایه جدید بساز»، «چرخش ساعتگرد»، «سیاه و سفید»، «شفافیت 50 درصد»، «واگرد»."
+                    "این عبارت به دستور مشخصی در پارتو نگاشت نشد. "
+                    "نمونه‌ها: «یه لایه جدید بساز»، «یکم روشن‌ترش کن»، «سیاه و سفید کن»، «شفافیت ۵۰ درصد»، «برگردون»."
                 ),
             )
             self._append_assistant_outcome(outcome, prepared.normalized.language)
@@ -205,14 +255,16 @@ class ConversationManager:
 
         # Check if any resolved intent requires clarification before planning/execution
         for r in resolved:
-            if r.needs_clarification:
+            if r.needs_clarification or r.confidence < 0.55:
                 self.context_manager.pending_clarification = r
+                c_en = r.clarification_en or "Could you clarify what operation and parameters you want?"
+                c_fa = r.clarification_fa or "لطفاً واضح‌تر مشخص کنید چه عملیاتی انجام شود؟"
                 outcome = ExecutionOutcome(
                     status=IntentStatus.NEEDS_CLARIFICATION,
-                    clarification_en=r.clarification_en,
-                    clarification_fa=r.clarification_fa,
-                    message_en=r.clarification_en,
-                    message_fa=r.clarification_fa,
+                    clarification_en=c_en,
+                    clarification_fa=c_fa,
+                    message_en=c_en,
+                    message_fa=c_fa,
                 )
                 self._append_assistant_outcome(outcome, prepared.normalized.language)
                 return outcome
@@ -239,17 +291,27 @@ class ConversationManager:
             self._append_assistant_outcome(outcome, prepared.normalized.language)
             return outcome
 
-        # Confirmation gate for destructive / irreversible actions
-        if val.requires_confirmation and not auto_confirm:
+        # Confidence & destructive confirmation gate:
+        # Medium confidence (0.55..0.79) always explains interpretation and pauses for confirmation.
+        min_conf = min((r.confidence for r in resolved), default=1.0)
+        needs_medium_conf_confirm = 0.55 <= min_conf < 0.80
+        if (val.requires_confirmation or needs_medium_conf_confirm) and not auto_confirm:
             plan.requires_confirmation = True
             self.pending_plan = plan
-            reasons_en = "; ".join(val.confirmation_reasons_en)
-            reasons_fa = "؛ ".join(val.confirmation_reasons_fa)
+            if val.requires_confirmation:
+                reasons_en = "; ".join(val.confirmation_reasons_en)
+                reasons_fa = "؛ ".join(val.confirmation_reasons_fa)
+                msg_en = f"Please confirm destructive action: {reasons_en}"
+                msg_fa = f"لطفاً عملیات حساس زیر را تأیید کنید: {reasons_fa}"
+            else:
+                pct_conf = int(round(min_conf * 100))
+                msg_en = f"I interpreted this as: {plan.summary_en} ({pct_conf}% confidence). Please confirm to execute."
+                msg_fa = f"برداشت من از دستور شما: «{plan.summary_fa}» (اطمینان {pct_conf}٪). برای اجرا تأیید کنید."
             outcome = ExecutionOutcome(
                 status=IntentStatus.AWAITING_CONFIRMATION,
                 plan=plan,
-                message_en=f"Please confirm destructive action: {reasons_en}",
-                message_fa=f"لطفاً عملیات حساس زیر را تأیید کنید: {reasons_fa}",
+                message_en=msg_en,
+                message_fa=msg_fa,
             )
             self._append_assistant_outcome(outcome, prepared.normalized.language)
             return outcome

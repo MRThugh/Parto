@@ -175,3 +175,121 @@ def test_openai_provider_timeout_auth_error_and_cancellation(tmp_path):
     ev.set()
     res_cancel = provider.recognize(norm, {}, reg, cancel_event=ev)
     assert res_cancel.cancelled is True
+
+
+def test_endpoint_normalization_and_validation():
+    norm_v1, err_en, _ = OpenAICompatibleProvider.validate_endpoint("https://api.openai.com/v1")
+    assert err_en is None
+    assert norm_v1 == "https://api.openai.com/v1/chat/completions"
+
+    norm_bare, err_bare, _ = OpenAICompatibleProvider.validate_endpoint("http://localhost:11434/")
+    assert err_bare is None
+    assert norm_bare == "http://localhost:11434/v1/chat/completions"
+
+    norm_full, err_full, _ = OpenAICompatibleProvider.validate_endpoint("https://openrouter.ai/api/v1/chat/completions")
+    assert err_full is None
+    assert norm_full == "https://openrouter.ai/api/v1/chat/completions"
+
+    bad_url, err_bad, _ = OpenAICompatibleProvider.validate_endpoint("ftp://bad-host")
+    assert bad_url is None and "http" in err_bad.lower()
+
+    unsup_url, err_unsup, _ = OpenAICompatibleProvider.validate_endpoint("https://api.openai.com/v1/completions")
+    assert unsup_url is None and "unsupported" in err_unsup.lower()
+
+
+def test_provider_errors_missing_model_unknown_model_rate_limit_and_html_response(tmp_path):
+    creds = CredentialStore(base_dir=str(tmp_path), use_keyring=False)
+    creds.set_api_key("sk-test-valid-key-987654")
+
+    # Missing model name must be reported explicitly (never silently masked)
+    no_model = OpenAICompatibleProvider(
+        endpoint_url="https://api.openai.com/v1",
+        model="",
+        credential_store=creds,
+    )
+    ok, msg_en, _ = no_model.test_connection()
+    assert ok is False
+    assert "model" in msg_en.lower()
+
+    # Unknown model JSON error body
+    prov = OpenAICompatibleProvider(
+        endpoint_url="https://api.openai.com/v1",
+        model="gpt-nonexistent-99",
+        credential_store=creds,
+    )
+    err_body = io.BytesIO(json.dumps({"error": {"code": "model_not_found", "message": "The model does not exist"}}).encode("utf-8"))
+    http_404_model = HTTPError("https://api.openai.com/v1/chat/completions", 404, "Not Found", {}, err_body)
+    with patch("parto.intent.providers.openai_compatible.urlopen", side_effect=http_404_model):
+        ok_m, msg_m, _ = prov.test_connection()
+    assert ok_m is False
+    assert "unknown" in msg_m.lower() or "model" in msg_m.lower()
+
+    # Rate limit HTTP 429
+    http_429 = HTTPError("https://api.openai.com/v1/chat/completions", 429, "Too Many Requests", {}, None)
+    with patch("parto.intent.providers.openai_compatible.urlopen", side_effect=http_429):
+        ok_r, msg_r, _ = prov.test_connection()
+    assert ok_r is False
+    assert "429" in msg_r
+
+    # HTML / invalid response format
+    class _HtmlResp:
+        def read(self):
+            return b"<html><body>502 Bad Gateway</body></html>"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    with patch("parto.intent.providers.openai_compatible.urlopen", return_value=_HtmlResp()):
+        ok_h, msg_h, _ = prov.test_connection()
+    assert ok_h is False
+    assert "invalid response format" in msg_h.lower()
+
+    # Valid connection probe succeeds
+    ok_payload = {"choices": [{"message": {"content": "pong"}}]}
+    with patch("parto.intent.providers.openai_compatible.urlopen", return_value=_mock_urlopen_json(ok_payload)):
+        ok_s, msg_s, _ = prov.test_connection()
+    assert ok_s is True
+    assert "succeeded" in msg_s.lower()
+
+
+def test_provider_switching_and_persistence_roundtrip(tmp_path):
+    base = str(tmp_path)
+    creds = CredentialStore(base_dir=base, use_keyring=False)
+    store = AIPreferencesStore(base_dir=base)
+
+    creds.set_api_key_for_provider("sk-openrouter-secret-1111", "openrouter")
+    prefs = AIPreferences(
+        ai_enabled=True,
+        mode="ai",
+        provider_type="openrouter",
+        endpoint_url="https://openrouter.ai/api/v1",
+        model="openai/gpt-4o-mini",
+        timeout_seconds=25.0,
+    )
+    store.save(prefs)
+
+    reloaded = store.load()
+    assert reloaded.provider_type == "openrouter"
+    assert reloaded.endpoint_url == "https://openrouter.ai/api/v1"
+    assert reloaded.model == "openai/gpt-4o-mini"
+
+    provider = create_provider_from_preferences(reloaded, creds)
+    assert isinstance(provider, OpenAICompatibleProvider)
+    assert provider.provider_type == "openrouter"
+    assert provider._resolve_api_key() == "sk-openrouter-secret-1111"
+
+    # Local Ollama preset does not require an API key
+    ollama_prefs = AIPreferences(
+        ai_enabled=True,
+        mode="ai",
+        provider_type="ollama",
+        endpoint_url="http://localhost:11434/v1",
+        model="llama3.2",
+    )
+    ollama_prov = create_provider_from_preferences(ollama_prefs, creds)
+    assert isinstance(ollama_prov, OpenAICompatibleProvider)
+    assert ollama_prov.requires_api_key is False
+

@@ -1,9 +1,10 @@
 # parto/intent/context.py
 """
 Parto Multi-Layer Intent System — Layer 4: Context & Reference Resolution
-Extracts live document/canvas/brush context snapshots, resolves anaphoric references
-("that layer", "همون لایه", "شفافیتش"), detects ambiguous layer names, and merges
-follow-up clarification replies without exposing raw image data or filesystem paths.
+Extracts live document/canvas/brush context snapshots, resolves anaphoric &
+positional references ("that layer", "top layer", "previous layer", "همون لایه",
+"لایه بالایی", "شفافیتش", "اسمشو"), detects ambiguous layer names, merges
+follow-up clarification replies, and exports restricted non-sensitive metadata.
 Author: Ali Kamrani (MRThugh)
 """
 
@@ -17,6 +18,18 @@ from .models import (
     RecognizedIntent,
 )
 
+# Capabilities that legitimately accept a target layer_index parameter
+_LAYER_TARGETABLE_CAPS = frozenset({
+    "cap.layer.delete",
+    "cap.layer.duplicate",
+    "cap.layer.rename",
+    "cap.layer.select",
+    "cap.layer.move_up",
+    "cap.layer.move_down",
+    "cap.layer.set_visibility",
+    "cap.layer.set_opacity",
+})
+
 
 class ContextManager:
     """Layer 4 processor: maintains multi-turn context and resolves references."""
@@ -24,12 +37,16 @@ class ContextManager:
     def __init__(self):
         self.last_referenced_layer_id: Optional[str] = None
         self.last_referenced_layer_name: Optional[str] = None
+        self.previous_layer_id: Optional[str] = None
+        self.previous_layer_name: Optional[str] = None
         self.last_capability_id: Optional[str] = None
         self.pending_clarification: Optional[RecognizedIntent] = None
 
     def reset(self) -> None:
         self.last_referenced_layer_id = None
         self.last_referenced_layer_name = None
+        self.previous_layer_id = None
+        self.previous_layer_name = None
         self.last_capability_id = None
         self.pending_clarification = None
 
@@ -57,12 +74,18 @@ class ContextManager:
 
         zoom = float(getattr(canvas, "zoom_factor", 1.0)) if canvas is not None else 1.0
 
-        # Ensure last_referenced_layer_id is still valid in current document
+        # Ensure tracked layer IDs still exist in current document
         ref_id = self.last_referenced_layer_id
         ref_name = self.last_referenced_layer_name
         if ref_id is not None and not any(getattr(l, "id", None) == ref_id for l in layers):
             ref_id = None
             ref_name = None
+
+        prev_id = self.previous_layer_id
+        prev_name = self.previous_layer_name
+        if prev_id is not None and not any(getattr(l, "id", None) == prev_id for l in layers):
+            prev_id = None
+            prev_name = None
 
         return ConversationContext(
             has_document=has_doc,
@@ -77,6 +100,8 @@ class ContextManager:
             can_redo=can_redo,
             last_referenced_layer_id=ref_id,
             last_referenced_layer_name=ref_name,
+            previous_layer_id=prev_id,
+            previous_layer_name=prev_name,
             last_capability_id=self.last_capability_id,
             brush_size=brush_size,
             brush_opacity=brush_opacity,
@@ -100,6 +125,7 @@ class ContextManager:
             "can_undo": ctx.can_undo,
             "can_redo": ctx.can_redo,
             "last_referenced_layer_name": ctx.last_referenced_layer_name,
+            "previous_layer_name": ctx.previous_layer_name,
             "brush_size": ctx.brush_size,
             "brush_opacity": ctx.brush_opacity,
             "zoom_factor": round(ctx.zoom_factor, 3),
@@ -114,6 +140,14 @@ class ContextManager:
         cid = pending.capability_id
         txt = norm.normalized_text
 
+        # Duplicate-layer ambiguity reply ("1" or "index 1")
+        if "Multiple layers" in (pending.clarification_en or "") or "کدام شماره لایه" in (pending.clarification_fa or "") or "Which layer" in (pending.clarification_en or ""):
+            if norm.numbers:
+                params = dict(pending.params)
+                params.pop("layer_name", None)
+                params["layer_index"] = int(norm.numbers[0])
+                return RecognizedIntent(cid, params, 0.92, txt, anaphora_target=pending.anaphora_target)
+
         if cid == "cap.layer.set_opacity":
             pct = None
             if norm.percentages:
@@ -126,14 +160,35 @@ class ContextManager:
             if pct is not None:
                 params = dict(pending.params)
                 params["opacity_percent"] = pct
-                return RecognizedIntent(cid, params, 0.9, txt, anaphora_target=pending.anaphora_target)
+                return RecognizedIntent(
+                    cid, params, 0.9, txt,
+                    anaphora_target=pending.anaphora_target,
+                    anaphora_kind=pending.anaphora_kind,
+                )
 
         elif cid == "cap.layer.rename":
-            candidate = norm.raw_text.strip(" \"'«»")
+            from .recognizer import IntentRecognizer
+
+            extracted = IntentRecognizer._extract_quoted_or_after(
+                txt,
+                (
+                    "rename this layer to", "rename that layer to", "rename layer to", "rename it to",
+                    "change its name to", "change the name to", "change name to", "set its name to",
+                    "set name to", "call it", "name it", "rename to",
+                    "اسمش رو بذار", "اسمش رو بگذار", "نامش رو بذار", "نامش را بگذار",
+                    "بذار", "بگذار", "به نام", "به اسم", "rename",
+                ),
+                raw_text=norm.raw_text,
+            )
+            candidate = (extracted or norm.raw_text).strip(" \"'«»")
             if candidate:
                 params = dict(pending.params)
                 params["new_name"] = candidate
-                return RecognizedIntent(cid, params, 0.9, txt, anaphora_target=pending.anaphora_target)
+                return RecognizedIntent(
+                    cid, params, 0.9, txt,
+                    anaphora_target=pending.anaphora_target,
+                    anaphora_kind=pending.anaphora_kind,
+                )
 
         elif cid == "cap.layer.select":
             if norm.numbers:
@@ -175,15 +230,18 @@ class ContextManager:
         ctx: ConversationContext,
         document: Any = None,
     ) -> List[RecognizedIntent]:
-        """Resolve anaphora, named layer targets, and detect layer-name ambiguities."""
+        """Resolve anaphora, positional layer roles, named layer targets, and ambiguities."""
         resolved: List[RecognizedIntent] = []
         layers = list(getattr(document, "layers", [])) if document is not None else []
         simulated_new_layer = False
 
         for intent in intents:
             params = dict(intent.params)
+            needs_clarification = intent.needs_clarification
+            clar_en = intent.clarification_en
+            clar_fa = intent.clarification_fa
 
-            # 1. Resolve explicit layer_name -> layer_index (and check ambiguity)
+            # 1. Resolve explicit layer_name -> layer_index (and check duplicate-name ambiguity)
             if "layer_name" in params and params["layer_name"] and layers:
                 target_name = str(params["layer_name"]).strip().lower()
                 matches = [
@@ -211,19 +269,73 @@ class ContextManager:
                     continue
                 if len(matches) == 1:
                     params["layer_index"] = matches[0]
+                    if intent.capability_id not in ("cap.layer.delete", "cap.layer.select"):
+                        params.pop("layer_name", None)
+                elif intent.capability_id not in ("cap.layer.delete", "cap.layer.select"):
+                    # Keep clean error instead of unknown parameter schema error
+                    resolved.append(
+                        RecognizedIntent(
+                            capability_id=intent.capability_id,
+                            params={k: v for k, v in params.items() if k != "layer_name"},
+                            confidence=0.45,
+                            source_clause=intent.source_clause,
+                            needs_clarification=True,
+                            clarification_en=f"Layer '{params['layer_name']}' was not found. Which layer index should I use?",
+                            clarification_fa=f"لایه «{params['layer_name']}» پیدا نشد. شماره لایه مورد نظر را مشخص کنید.",
+                        )
+                    )
+                    continue
 
-            # 2. Resolve anaphora ("that layer", "همون لایه", "شفافیتش")
+            # 2. Resolve positional & anaphoric layer references ONLY on layer-targetable capabilities
             if (
-                intent.anaphora_target
+                intent.capability_id in _LAYER_TARGETABLE_CAPS
                 and "layer_index" not in params
+                and "layer_name" not in params
                 and not simulated_new_layer
-                and ctx.last_referenced_layer_id
                 and layers
             ):
-                for i, lay in enumerate(layers):
-                    if getattr(lay, "id", None) == ctx.last_referenced_layer_id:
-                        params["layer_index"] = i
-                        break
+                kind = intent.anaphora_kind or ("last_referenced" if intent.anaphora_target else None)
+
+                if kind == "top":
+                    params["layer_index"] = len(layers) - 1
+                elif kind == "bottom":
+                    params["layer_index"] = 0
+                elif kind == "previous":
+                    target_idx: Optional[int] = None
+                    for candidate_id in (ctx.previous_layer_id, ctx.last_referenced_layer_id):
+                        if candidate_id and candidate_id != ctx.active_layer_id:
+                            for i, lay in enumerate(layers):
+                                if getattr(lay, "id", None) == candidate_id:
+                                    target_idx = i
+                                    break
+                        if target_idx is not None:
+                            break
+                    if target_idx is None and ctx.active_layer_index > 0:
+                        target_idx = ctx.active_layer_index - 1
+                    if target_idx is not None:
+                        params["layer_index"] = target_idx
+                    elif len(layers) > 1:
+                        needs_clarification = True
+                        clar_en = "There is no previous layer in context. Which layer index or name should I use?"
+                        clar_fa = "لایه قبلی مشخص نیست. شماره یا نام لایه مورد نظر را بنویسید."
+                elif kind == "active":
+                    if 0 <= ctx.active_layer_index < len(layers):
+                        params["layer_index"] = ctx.active_layer_index
+                elif kind == "last_referenced":
+                    if ctx.last_referenced_layer_id:
+                        for i, lay in enumerate(layers):
+                            if getattr(lay, "id", None) == ctx.last_referenced_layer_id:
+                                params["layer_index"] = i
+                                break
+                    elif len(layers) == 1:
+                        params["layer_index"] = 0
+                    elif any(
+                        cue in (intent.source_clause or "")
+                        for cue in ("that layer", "همون لایه", "همان لایه", "اون لایه")
+                    ) and len(layers) > 1:
+                        needs_clarification = True
+                        clar_en = "Which layer do you mean by 'that layer'? Please specify its name or index."
+                        clar_fa = "منظورتان کدام لایه است؟ لطفاً نام یا شماره لایه را مشخص کنید."
 
             # Track if a prior step in this multi-step chain creates/duplicates a layer
             if intent.capability_id in ("cap.layer.create", "cap.layer.duplicate"):
@@ -235,10 +347,14 @@ class ContextManager:
                     params=params,
                     confidence=intent.confidence,
                     source_clause=intent.source_clause,
-                    needs_clarification=intent.needs_clarification,
-                    clarification_en=intent.clarification_en,
-                    clarification_fa=intent.clarification_fa,
+                    needs_clarification=needs_clarification,
+                    clarification_en=clar_en,
+                    clarification_fa=clar_fa,
                     anaphora_target=intent.anaphora_target,
+                    anaphora_kind=intent.anaphora_kind,
+                    explanation_en=intent.explanation_en,
+                    explanation_fa=intent.explanation_fa,
+                    is_unsupported=intent.is_unsupported,
                 )
             )
         return resolved
@@ -248,7 +364,22 @@ class ContextManager:
             return
         if outcome.plan and outcome.plan.steps:
             self.last_capability_id = outcome.plan.steps[-1].capability_id
-        active = getattr(document, "active_layer", None)
-        if active is not None:
-            self.last_referenced_layer_id = getattr(active, "id", None)
-            self.last_referenced_layer_name = getattr(active, "name", None)
+
+        layers = list(getattr(document, "layers", []))
+        target_layer = getattr(document, "active_layer", None)
+
+        # If last executed step targeted a specific layer_index (e.g. hide top layer), remember it
+        if outcome.plan and outcome.plan.steps:
+            last_step = outcome.plan.steps[-1]
+            idx = last_step.params.get("layer_index")
+            if isinstance(idx, int) and 0 <= idx < len(layers) and last_step.capability_id != "cap.layer.delete":
+                target_layer = layers[idx]
+
+        if target_layer is not None:
+            new_id = getattr(target_layer, "id", None)
+            new_name = getattr(target_layer, "name", None)
+            if self.last_referenced_layer_id and self.last_referenced_layer_id != new_id:
+                self.previous_layer_id = self.last_referenced_layer_id
+                self.previous_layer_name = self.last_referenced_layer_name
+            self.last_referenced_layer_id = new_id
+            self.last_referenced_layer_name = new_name

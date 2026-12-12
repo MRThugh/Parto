@@ -7,17 +7,17 @@
 
 ## Automated Test Suite Results (`QT_QPA_PLATFORM=offscreen python3.10 -m pytest --tb=short -q`)
 
-| Category | Count |
-| :--- | :---: |
-| **Passed** | **425** |
-| **Failed** | **0** |
-| **Skipped** | **0** |
-| **Blocked by Environment** | **0** |
+| Suite Batch | Passed | Failed | Skipped | Blocked |
+| :--- | :---: | :---: | :---: | :---: |
+| **Unit (`tests/unit/`)** | **186** | 0 | 0 | 0 |
+| **Integration, Regression & Legacy (`tests/{integration,regression,legacy}/`)** | **222** | 0 | 0 | 0 |
+| **UI (`tests/ui/`)** | **27** | 0 | 0 | 0 |
+| **Total Verified** | **435** | **0** | **0** | **0** |
 
 ### Suite Breakdown
-- **Unit Suites (`tests/unit/`)**: All passing — covers `parto.document`, `parto.layers`, `parto.brush`, `parto.history`, `parto.commands`, `parto.actions`, `parto.localization`, `parto.intent` (9 independent layer tests), `test_ai_provider.py`, and `test_version_consistency.py`.
-- **Integration Suites (`tests/integration/`)**: All passing — covers application startup, Architecture 2.0 closure, document save/reload, layer & editing workflows, locale state preservation, and `test_intent_pipeline.py` (bilingual multi-step transactions, confirmation approve/cancel, undo/redo parity).
-- **UI Suites (`tests/ui/`)**: All passing — covers `MainWindow`, dialogs, Brush Studio UI, contextual Brush menu, shortcuts, and `test_intent_chat_ui.py` (`F6` View toggle, EN/FA RTL switch, inline confirmations, `AISettingsDialog`).
+- **Unit Suites (`tests/unit/`)**: All **186** passing — covers `parto.document`, `parto.layers`, `parto.brush`, `parto.history`, `parto.commands`, `parto.actions`, `parto.localization` (`408` top-level / `409` leaf parity), `parto.intent` (9 independent layer tests), `test_ai_provider.py` (endpoint normalization, model/rate-limit/HTML errors, per-provider switching & persistence), and `test_version_consistency.py`.
+- **Integration Suites (`tests/integration/`)**: All passing — covers application startup, Architecture 2.0 closure, document save/reload, layer & editing workflows, locale state preservation, `test_intent_pipeline.py`, and `test_intent_nlu_upgrade.py` (informal Persian, English contractions, mixed EN+FA, positional/anaphoric chains, medium-confidence confirmation, strict offline verification, and unsupported vs vague separation).
+- **UI Suites (`tests/ui/`)**: All **27** passing — covers `MainWindow`, dialogs, Brush Studio UI, contextual Brush menu, shortcuts, and `test_intent_chat_ui.py` (`F6` View toggle, EN/FA RTL switch, inline confirmations, `AISettingsDialog` provider/key validation, and WCAG `>= 4.5:1` bubble contrast across all 5 themes).
 - **Regression & Legacy Suites (`tests/regression/`, `tests/legacy/`)**: All passing — covers audit stabilization regressions (`test_stabilization_audit_fixes.py`), alpha/merge compositing, brush studio regression guarantees (`F9` prohibition preserved), and v0.3 legacy contracts.
 
 ## Packaging & Clean Installation Verification

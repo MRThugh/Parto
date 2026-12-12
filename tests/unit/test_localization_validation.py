@@ -389,8 +389,8 @@ def test_main_window_toast_keys_present(bundled_catalogs):
 def test_catalog_counting_method_and_parity(repo_root):
     """
     Verify catalog counting definitions:
-    - Top-level translation entry count: 403 (359 baseline + 44 Intent Chat & AI Settings keys)
-    - Recursively flattened leaf string values: 404 (accounting for plural 'layers.count' with 2 forms)
+    - Top-level translation entry count: 408 (403 baseline + 5 AI Settings provider/validation keys)
+    - Recursively flattened leaf string values: 409 (accounting for plural 'layers.count' with 2 forms)
     - Plural entry count: 1 ('layers.count')
     """
     import json
@@ -402,8 +402,8 @@ def test_catalog_counting_method_and_parity(repo_root):
     with open(fa_path, "r", encoding="utf-8") as f:
         fa_data = json.load(f)["translations"]
 
-    assert len(en_data) == 403, f"Expected 403 top-level EN entries, got {len(en_data)}"
-    assert len(fa_data) == 403, f"Expected 403 top-level FA entries, got {len(fa_data)}"
+    assert len(en_data) == 408, f"Expected 408 top-level EN entries, got {len(en_data)}"
+    assert len(fa_data) == 408, f"Expected 408 top-level FA entries, got {len(fa_data)}"
 
     def count_leaves(obj):
         leaves = {}
@@ -419,6 +419,6 @@ def test_catalog_counting_method_and_parity(repo_root):
     en_leaves = count_leaves(en_data)
     fa_leaves = count_leaves(fa_data)
 
-    assert len(en_leaves) == 404, f"Expected 404 EN leaf strings, got {len(en_leaves)}"
-    assert len(fa_leaves) == 404, f"Expected 404 FA leaf strings, got {len(fa_leaves)}"
+    assert len(en_leaves) == 409, f"Expected 409 EN leaf strings, got {len(en_leaves)}"
+    assert len(fa_leaves) == 409, f"Expected 409 FA leaf strings, got {len(fa_leaves)}"
 

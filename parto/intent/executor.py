@@ -222,6 +222,9 @@ class ExecutionAdapter:
             )
 
         if cid == "cap.layer.move_up":
+            idx = self._resolve_layer_index(document, p)
+            if idx is not None and 0 <= idx < len(document.layers):
+                document.set_active_layer_index(idx)
             ok = bool(document.move_layer_up())
             return StepExecutionResult(
                 step.step_id, cid, ok,
@@ -230,6 +233,9 @@ class ExecutionAdapter:
             )
 
         if cid == "cap.layer.move_down":
+            idx = self._resolve_layer_index(document, p)
+            if idx is not None and 0 <= idx < len(document.layers):
+                document.set_active_layer_index(idx)
             ok = bool(document.move_layer_down())
             return StepExecutionResult(
                 step.step_id, cid, ok,

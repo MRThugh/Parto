@@ -129,6 +129,10 @@ class RecognizedIntent:
     clarification_en: str = ""
     clarification_fa: str = ""
     anaphora_target: bool = False
+    anaphora_kind: Optional[str] = None  # "active" | "last_referenced" | "previous" | "top" | "bottom"
+    explanation_en: str = ""
+    explanation_fa: str = ""
+    is_unsupported: bool = False
 
 
 @dataclass
@@ -145,6 +149,8 @@ class ConversationContext:
     can_redo: bool = False
     last_referenced_layer_id: Optional[str] = None
     last_referenced_layer_name: Optional[str] = None
+    previous_layer_id: Optional[str] = None
+    previous_layer_name: Optional[str] = None
     last_capability_id: Optional[str] = None
     brush_size: Optional[int] = None
     brush_opacity: Optional[float] = None

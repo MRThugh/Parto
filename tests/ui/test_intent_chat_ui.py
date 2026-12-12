@@ -163,3 +163,107 @@ def test_ai_settings_dialog_masked_key_and_offline_probe(qapp, tmp_path):
     finally:
         dlg.close()
         qapp.processEvents()
+
+
+def test_ai_settings_dialog_provider_switch_show_key_and_validation(qapp, tmp_path):
+    creds = CredentialStore(base_dir=str(tmp_path), use_keyring=False)
+    prefs = AIPreferences(ai_enabled=True, mode="ai", provider_type="openai", endpoint_url="https://api.openai.com/v1", model="gpt-4o-mini")
+    dlg = AISettingsDialog(preferences=prefs, credential_store=creds)
+    try:
+        # Provider switching updates default Base URL and model when at preset defaults
+        or_idx = dlg.combo_provider.findData("openrouter")
+        assert or_idx >= 0
+        dlg.combo_provider.setCurrentIndex(or_idx)
+        assert "openrouter.ai" in dlg.edit_endpoint.text()
+
+        # Toggle Show/Hide API key echo mode
+        dlg.btn_toggle_key.click()
+        assert dlg.edit_api_key.echoMode() == dlg.edit_api_key.EchoMode.Normal
+        dlg.btn_toggle_key.click()
+        assert dlg.edit_api_key.echoMode() == dlg.edit_api_key.EchoMode.Password
+
+        # Empty model triggers inline validation failure rather than silent fallback
+        dlg.edit_model.clear()
+        dlg._on_save_clicked()
+        assert dlg.result() != dlg.DialogCode.Accepted
+        assert dlg.lbl_test_status.text() != ""
+    finally:
+        dlg.close()
+        qapp.processEvents()
+
+
+def test_intent_chat_bubble_contrast_light_dark_states_and_rtl_multiline(qapp, tmp_path):
+    from parto.themes.manager import get_theme_manager
+    from parto.ui.panels.intent_chat import _relative_luminance, contrast_ratio
+
+    tm = get_theme_manager()
+    lm = get_localization_manager()
+    orig_theme = tm.current_theme
+    orig_locale = lm.current_locale
+
+    win = MainWindow()
+    try:
+        win.document.new_document(100, 100)
+        dock = IntentChatDock(
+            win.document,
+            main_window=win,
+            prefs_store=AIPreferencesStore(base_dir=str(tmp_path)),
+            credential_store=CredentialStore(base_dir=str(tmp_path), use_keyring=False),
+            parent=win,
+        )
+
+        # Create user, completed, awaiting confirmation, clarification, and error bubbles
+        b_user = dock._append_bubble("user", "Make the image brighter")
+        b_ok = dock._append_bubble(
+            "assistant",
+            "Completed:\nBrightness updated cleanly.",
+            status=IntentStatus.COMPLETED,
+            steps_summary="Adjust brightness=1.25",
+        )
+        b_warn = dock._append_bubble(
+            "assistant",
+            "Please confirm destructive action:\nDelete layer 'Overlay'",
+            status=IntentStatus.AWAITING_CONFIRMATION,
+            awaiting_confirmation=True,
+        )
+        b_clar = dock._append_bubble(
+            "assistant",
+            "شفافیت لایه را روی چند درصد تنظیم کنم؟\nلطفاً عددی بین ۰ تا ۱۰۰ بنویسید.",
+            status=IntentStatus.NEEDS_CLARIFICATION,
+        )
+        b_err = dock._append_bubble(
+            "assistant",
+            "Error:\nUnsupported endpoint URL.",
+            status=IntentStatus.FAILED,
+        )
+
+        # Verify RTL/LTR alignment on Persian multiline vs English multiline
+        assert b_clar.body.layoutDirection() == Qt.RightToLeft
+        assert bool(b_clar.body.alignment() & Qt.AlignRight)
+        lm.set_locale("en")
+        b_ok._update_text_direction()
+        assert b_ok.body.layoutDirection() == Qt.LeftToRight
+        assert bool(b_ok.body.alignment() & Qt.AlignLeft)
+
+        # Verify readability and contrast across both Light and Dark themes (never black bg in Light!)
+        for theme_key in ("light", "dark", "graphite", "midnight", "nord"):
+            tm.set_theme(theme_key)
+            qapp.processEvents()
+            for bubble in (b_user, b_ok, b_warn, b_clar, b_err):
+                colors = bubble._resolved_colors
+                ratio = contrast_ratio(colors["fg"], colors["bg"])
+                assert ratio >= 4.5, f"Low contrast ({ratio:.2f}) in theme={theme_key} role={bubble._role} status={bubble._status}"
+                if theme_key == "light" and bubble._role == "assistant":
+                    # Light theme assistant explanation/result background must be bright, never black
+                    assert _relative_luminance(colors["bg"]) > 0.70, f"Assistant bg too dark in light theme: {colors['bg']}"
+                    assert "panel_bg" not in bubble.styleSheet()
+                    assert f"color: {colors['fg']}" in bubble.styleSheet()
+
+        dock.shutdown()
+    finally:
+        tm.set_theme(orig_theme)
+        lm.set_locale(orig_locale)
+        win.document.set_modified(False)
+        win.close()
+        qapp.processEvents()
+

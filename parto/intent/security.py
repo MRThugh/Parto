@@ -45,6 +45,13 @@ class CredentialStore:
         self.credentials_path = os.path.join(self.base_dir, "credentials.json")
         self._use_keyring = use_keyring
 
+    @classmethod
+    def account_for_provider(cls, provider_type: Optional[str]) -> str:
+        pt = (provider_type or "").strip().lower()
+        if not pt or pt in ("openai_compatible", "default"):
+            return cls.DEFAULT_ACCOUNT
+        return f"api_key:{pt}"
+
     def _try_keyring(self) -> Optional[Any]:
         if not self._use_keyring:
             return None
@@ -68,7 +75,13 @@ class CredentialStore:
         if kr is not None:
             try:
                 kr.set_password(self.SERVICE_NAME, account, cleaned)
-                return
+                if kr.get_password(self.SERVICE_NAME, account) == cleaned:
+                    # Remove any stale plaintext fallback copy for this account
+                    data = self._read_file()
+                    if account in data:
+                        del data[account]
+                        self._write_file_secure(data)
+                    return
             except Exception:
                 pass
 
@@ -89,11 +102,31 @@ class CredentialStore:
         val = data.get(account)
         return str(val) if val else None
 
+    def get_api_key_for_provider(self, provider_type: Optional[str] = None) -> Optional[str]:
+        acct = self.account_for_provider(provider_type)
+        val = self.get_api_key(acct)
+        if val:
+            return val
+        if acct != self.DEFAULT_ACCOUNT:
+            return self.get_api_key(self.DEFAULT_ACCOUNT)
+        return None
+
+    def set_api_key_for_provider(self, api_key: str, provider_type: Optional[str] = None) -> None:
+        acct = self.account_for_provider(provider_type)
+        self.set_api_key(api_key, account=acct)
+
+    def delete_api_key_for_provider(self, provider_type: Optional[str] = None) -> None:
+        acct = self.account_for_provider(provider_type)
+        self.delete_api_key(account=acct)
+
     def has_api_key(self, account: str = DEFAULT_ACCOUNT) -> bool:
         return bool(self.get_api_key(account))
 
     def get_masked_api_key(self, account: str = DEFAULT_ACCOUNT) -> str:
         return mask_secret(self.get_api_key(account))
+
+    def get_masked_api_key_for_provider(self, provider_type: Optional[str] = None) -> str:
+        return mask_secret(self.get_api_key_for_provider(provider_type))
 
     def delete_api_key(self, account: str = DEFAULT_ACCOUNT) -> None:
         kr = self._try_keyring()
@@ -156,9 +189,9 @@ class AIPreferences:
         return {
             "ai_enabled": bool(self.ai_enabled),
             "mode": "ai" if self.mode == "ai" else "native",
-            "provider_type": str(self.provider_type),
-            "endpoint_url": str(self.endpoint_url),
-            "model": str(self.model),
+            "provider_type": str(self.provider_type or "openai_compatible"),
+            "endpoint_url": str(self.endpoint_url or ""),
+            "model": str(self.model or ""),
             "timeout_seconds": float(max(2.0, min(120.0, self.timeout_seconds))),
             "permissions": asdict(self.permissions),
         }
@@ -177,12 +210,14 @@ class AIPreferences:
             allow_document_reset=bool(pdict.get("allow_document_reset", True)),
         )
         mode = data.get("mode", "native")
+        endpoint_raw = data.get("endpoint_url", "https://api.openai.com/v1/chat/completions")
+        model_raw = data.get("model", "gpt-4o-mini")
         return cls(
             ai_enabled=bool(data.get("ai_enabled", False)),
             mode="ai" if mode == "ai" else "native",
-            provider_type=str(data.get("provider_type", "openai_compatible")),
-            endpoint_url=str(data.get("endpoint_url", "https://api.openai.com/v1/chat/completions")),
-            model=str(data.get("model", "gpt-4o-mini")),
+            provider_type=str(data.get("provider_type", "openai_compatible") or "openai_compatible"),
+            endpoint_url=str(endpoint_raw if endpoint_raw is not None else ""),
+            model=str(model_raw if model_raw is not None else ""),
             timeout_seconds=float(max(2.0, min(120.0, float(data.get("timeout_seconds", 20.0))))),
             permissions=perms,
         )

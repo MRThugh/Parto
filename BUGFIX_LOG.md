@@ -88,3 +88,32 @@
 - **Files:** `pyproject.toml`, `pytest.ini` (removed), `parto/themes/palettes.py`, `parto/resources/assets/spin_*_{graphite,nord}.svg`
 - **Fix:** Configured `setuptools` package discovery (`parto*`), `py-modules`, and `package-data` for locale catalogs and SVG assets; pre-generated missing `graphite` and `nord` spinbox arrow SVGs; added writable temp-directory fallback in `get_spinbox_arrow_icons()`; consolidated pytest config into `pyproject.toml`.
 - **Regression Test:** `tests/regression/test_stabilization_audit_fixes.py::test_aud006_spinbox_svg_assets_pregenerated_and_readonly_fallback`
+
+---
+
+## Phase 3 — External AI Repair, Intent UI Readability & NLU Upgrade
+
+### BUG-014 — External AI Endpoint Normalization, Model Validation & HTTP Error Body Loss on Retry
+- **Files:** `parto/intent/providers/openai_compatible.py`, `parto/intent/providers/__init__.py`, `parto/intent/security.py`, `parto/ui/dialogs/ai_settings.py`
+- **Root Cause:**
+  1. `OpenAICompatibleProvider` only verified `path.endswith("/chat/completions")` via substring check without normalizing Base URLs (e.g. `https://api.openai.com/v1` or `http://localhost:11434/`), failed to reject incompatible paths (`/completions`, `/embeddings`), and silently filled empty models via `AIPreferences.from_dict()` defaults.
+  2. In `test_connection()`, calling `_extract_provider_error_details(first_exc)` consumed the one-shot `HTTPError` stream before `_classify_http_error(exc)` read it again, causing JSON `model_not_found` bodies on HTTP 404 to fall back to generic endpoint errors.
+  3. `CredentialStore` shared one default key across all providers, and `_ConnectionProbeThread` ignored `key_cleared=True` by falling back to the previously saved key.
+- **Fix:** Implemented Base URL normalization and endpoint validation (`validate_endpoint`), preserved empty `endpoint_url`/`model` strings in `AIPreferences.from_dict`, cached `_parto_err_details` on `HTTPError` so response bodies are never lost across retry/classification, added per-provider credential accounts in `CredentialStore`, added provider preset selector + Show/Hide key toggle + pre-save validation in `AISettingsDialog`, and propagated `allow_saved_key_fallback=not self._key_cleared`.
+- **Regression Tests:** `tests/unit/test_ai_provider.py`, `tests/ui/test_intent_chat_ui.py::test_ai_settings_dialog_provider_switch_show_key_and_validation`
+
+### BUG-015 — Unreadable Dark Card Background & Low-Contrast Text in `IntentChatDock`
+- **File:** `parto/ui/panels/intent_chat.py`
+- **Root Cause:** `_IntentBubble` referenced a nonexistent palette token `pal.get("panel_bg", "#1e293b")` (always dark slate even in Light theme where `text` is `#18181b`), child `QLabel`s inherited global `QWidget { background-color; color }` rules from `palettes.py`, `_on_theme_changed()` did not refresh existing bubbles, and Light/Graphite `primary` accent bubbles (`#0284c7` / `#3b82f6` with `#ffffff`) fell below WCAG AA `4.5:1` contrast (`4.10:1` in Light).
+- **Fix:** Replaced `panel_bg` with theme-aware `_compute_colors(pal)` using real palette keys (`surface`, `primary`, `primary_pressed`, `surface_raised`, `text`, `text_secondary`, `border`, `danger`), guaranteed WCAG `>= 4.5:1` text contrast across all 5 themes (`light`, `dark`, `graphite`, `midnight`, `nord`), scoped child `QLabel` QSS selectors to `#IntentBubbleUser`/`#IntentBubbleAssistant`, wired live bubble/scroll-feed theme updates in `_on_theme_changed()`, and synchronized Persian RTL / English LTR alignment.
+- **Regression Test:** `tests/ui/test_intent_chat_ui.py::test_intent_chat_bubble_contrast_light_dark_states_and_rtl_multiline`
+
+### BUG-016 — Native NLU Extraction, Substring Collision & Multi-Turn Clarification Merging
+- **Files:** `parto/intent/normalization.py`, `parto/intent/recognizer.py`, `parto/intent/context.py`, `parto/intent/conversation.py`, `parto/intent/registry.py`, `parto/intent/executor.py`
+- **Root Cause:**
+  1. `cap.layer.rename` extracted target pronouns/nouns (`"this layer"`) as literal new names on `"Let's rename this layer"`.
+  2. `ContextManager.merge_clarification_reply` treated full-sentence rename answers (e.g. `"اسمشو بذار پس‌زمینه"`) as literal layer names instead of extracting the name phrase.
+  3. Substring matching `"it" in txt` inside `delete_targets` matched `"with"` alongside `"drop"` inside `"Add text with a drop shadow and export as PDF"`, misclassifying an unsupported-feature prompt as `cap.layer.delete`.
+- **Fix:** Added `PersianLinguisticNormalizer`, `EnglishLinguisticNormalizer`, and `MixedLanguageProcessor`; rejected target-reference strings from rename extraction; parsed full-sentence rename clarification replies; switched short English delete targets (`it`, `this`, `that`) to token-exact matching while excluding `"drop shadow"`; gated `layer_index` injection strictly to `_LAYER_TARGETABLE_CAPS`; and added medium-confidence (`0.55..0.79`) confirmation plus unsupported-vs-vague separation.
+- **Regression Tests:** `tests/integration/test_intent_nlu_upgrade.py` (all 5 tests)
+
