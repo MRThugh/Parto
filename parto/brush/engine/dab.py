@@ -75,7 +75,8 @@ class DabGenerator:
             falloff = (dist > inner_r) & (dist <= R)
             mask[falloff] = 1.0 - (dist[falloff] - inner_r) / (R - inner_r)
 
-        effective_alpha = settings.color[3] * settings.opacity * flow
+        base_alpha = 255.0 if is_eraser else float(settings.color[3])
+        effective_alpha = base_alpha * settings.opacity * flow
         alpha_channel = (mask * effective_alpha).clip(0, 255).astype(np.uint8)
 
         dab_arr = np.zeros((D, D, 4), dtype=np.uint8)

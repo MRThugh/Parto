@@ -35,6 +35,7 @@ class HistoryManager(QObject):
         self._redo_stack: List[Command] = []
         self._clean_marker: Any = _CLEAN_MARKER
         self._current_revision: int = 0
+        self._next_revision: int = 0
         self._base_revision: int = 0
         self._clean_revision: int = 0
 
@@ -119,7 +120,8 @@ class HistoryManager(QObject):
         if self._undo_stack and self._undo_stack[-1].can_merge(command):
             if self._undo_stack[-1].merge_with(command):
                 command.execute()
-                self._current_revision += 1
+                self._next_revision += 1
+                self._current_revision = self._next_revision
                 setattr(self._undo_stack[-1], "_revision", self._current_revision)
                 self._redo_stack.clear()
                 self.history_changed.emit()
@@ -132,7 +134,8 @@ class HistoryManager(QObject):
 
     def push(self, command: Command) -> None:
         """Add an already executed command to the undo history stack."""
-        self._current_revision += 1
+        self._next_revision += 1
+        self._current_revision = self._next_revision
         setattr(command, "_revision", self._current_revision)
         self._undo_stack.append(command)
         self._redo_stack.clear()
@@ -189,6 +192,7 @@ class HistoryManager(QObject):
         self._redo_stack.clear()
         self._clean_marker = _CLEAN_MARKER
         self._current_revision = 0
+        self._next_revision = 0
         self._base_revision = 0
         self._clean_revision = 0
         self._transaction_depth = 0

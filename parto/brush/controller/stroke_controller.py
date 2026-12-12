@@ -117,14 +117,25 @@ class StrokeController:
         if t_layer and hasattr(t_layer, "image") and t_layer.image:
             ox = getattr(t_layer, "offset_x", 0)
             oy = getattr(t_layer, "offset_y", 0)
-            stamped = self.engine.render_segment(
-                t_layer.image,
-                self.settings,
-                last_stroke_pt,
-                stroke_pt,
-                offset_x=ox,
-                offset_y=oy,
-            )
+            try:
+                stamped = self.engine.render_segment(
+                    t_layer.image,
+                    self.settings,
+                    last_stroke_pt,
+                    stroke_pt,
+                    offset_x=ox,
+                    offset_y=oy,
+                    include_start=False,
+                )
+            except TypeError:
+                stamped = self.engine.render_segment(
+                    t_layer.image,
+                    self.settings,
+                    last_stroke_pt,
+                    stroke_pt,
+                    offset_x=ox,
+                    offset_y=oy,
+                )
             if stamped:
                 self.pixels_modified = True
                 self.active_stroke.pixels_modified = True

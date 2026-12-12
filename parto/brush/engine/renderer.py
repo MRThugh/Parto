@@ -58,6 +58,7 @@ class BrushRenderer:
         y1: float,
         x2: float,
         y2: float,
+        include_start: bool = True,
     ) -> bool:
         """
         Interpolate and stamp dabs along the path between (x1, y1) and (x2, y2).
@@ -76,9 +77,16 @@ class BrushRenderer:
         R = D / 2.0
 
         dist = math.hypot(x2 - x1, y2 - y1)
-        spacing = getattr(settings, "spacing", 0.25)
-        step = max(1.0, R * max(0.05, spacing * 2.0))
-        num_steps = max(1, int(math.ceil(dist / step)))
+        if dist < 1e-6:
+            if not include_start:
+                return False
+            num_steps = 0
+            start_i = 0
+        else:
+            spacing = getattr(settings, "spacing", 0.25)
+            step = max(1.0, R * max(0.05, spacing * 2.0))
+            num_steps = max(1, int(math.ceil(dist / step)))
+            start_i = 0 if include_start else 1
 
         W, H = target_image.size
         stamped_any = False
@@ -90,7 +98,7 @@ class BrushRenderer:
             else str(settings.blend_mode).lower()
         )
 
-        for i in range(num_steps + 1):
+        for i in range(start_i, num_steps + 1):
             t = float(i) / float(num_steps) if num_steps > 0 else 0.0
             cx = x1 + (x2 - x1) * t
             cy = y1 + (y2 - y1) * t

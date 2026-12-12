@@ -8,7 +8,7 @@ Rotate, Flip, Resize, and Crop.
 """
 
 from __future__ import annotations
-from typing import Tuple, List, Dict, Any, Optional
+from typing import Tuple, Dict, Any, Optional
 from PIL import Image
 from .base import Command
 
@@ -32,9 +32,11 @@ class RotateCommand(Command):
         self.document = document
         self.clockwise = clockwise
         self.is_180 = is_180
-        # Capture pre-state snapshot for fallback
-        self._before_snap = document.create_snapshot() if hasattr(document, "create_snapshot") else None
+        self._before_snap: Optional[Dict[str, Any]] = None
         self._after_snap: Optional[Dict[str, Any]] = None
+
+    def can_execute(self) -> bool:
+        return self.document is not None and getattr(self.document, "has_image", True)
 
     def _apply_domain(self, clockwise: bool, is_180: bool) -> None:
         if hasattr(self.document, "apply_rotate_domain"):
@@ -50,6 +52,8 @@ class RotateCommand(Command):
         if self._after_snap is not None:
             self.redo()
             return
+        if self._before_snap is None and hasattr(self.document, "create_snapshot"):
+            self._before_snap = self.document.create_snapshot()
         self._apply_domain(self.clockwise, self.is_180)
         if hasattr(self.document, "create_snapshot"):
             self._after_snap = self.document.create_snapshot()
@@ -78,8 +82,11 @@ class FlipCommand(Command):
         super().__init__(name=name, id="transform.flip")
         self.document = document
         self.horizontal = horizontal
-        self._before_snap = document.create_snapshot() if hasattr(document, "create_snapshot") else None
+        self._before_snap: Optional[Dict[str, Any]] = None
         self._after_snap: Optional[Dict[str, Any]] = None
+
+    def can_execute(self) -> bool:
+        return self.document is not None and getattr(self.document, "has_image", True)
 
     def _apply_domain(self, horizontal: bool) -> None:
         if hasattr(self.document, "apply_flip_domain"):
@@ -95,6 +102,8 @@ class FlipCommand(Command):
         if self._after_snap is not None:
             self.redo()
             return
+        if self._before_snap is None and hasattr(self.document, "create_snapshot"):
+            self._before_snap = self.document.create_snapshot()
         self._apply_domain(self.horizontal)
         if hasattr(self.document, "create_snapshot"):
             self._after_snap = self.document.create_snapshot()
@@ -127,11 +136,19 @@ class ResizeCommand(Command):
             id="transform.resize",
         )
         self.document = document
-        self.new_width = new_width
-        self.new_height = new_height
+        self.new_width = int(new_width)
+        self.new_height = int(new_height)
         self.resample = resample
-        self._before_snap = document.create_snapshot() if hasattr(document, "create_snapshot") else None
+        self._before_snap: Optional[Dict[str, Any]] = None
         self._after_snap: Optional[Dict[str, Any]] = None
+
+    def can_execute(self) -> bool:
+        return (
+            self.document is not None
+            and getattr(self.document, "has_image", True)
+            and self.new_width > 0
+            and self.new_height > 0
+        )
 
     def _apply_domain(self, nw: int, nh: int, resample: int) -> None:
         if hasattr(self.document, "apply_resize_domain"):
@@ -145,6 +162,8 @@ class ResizeCommand(Command):
         if self._after_snap is not None:
             self.redo()
             return
+        if self._before_snap is None and hasattr(self.document, "create_snapshot"):
+            self._before_snap = self.document.create_snapshot()
         self._apply_domain(self.new_width, self.new_height, self.resample)
         if hasattr(self.document, "create_snapshot"):
             self._after_snap = self.document.create_snapshot()
@@ -167,21 +186,45 @@ class CropCommand(Command):
         super().__init__(name="Crop Canvas", id="transform.crop")
         self.document = document
         self.crop_rect = crop_rect
-        self._before_snap = document.create_snapshot() if hasattr(document, "create_snapshot") else None
+        self._before_snap: Optional[Dict[str, Any]] = None
         self._after_snap: Optional[Dict[str, Any]] = None
 
-    def _apply_domain(self, rect: Tuple[int, int, int, int]) -> None:
+    def can_execute(self) -> bool:
+        if self.document is None or not getattr(self.document, "has_image", True):
+            return False
+        if not self.crop_rect or len(self.crop_rect) != 4:
+            return False
+        x1, y1, x2, y2 = [int(v) for v in self.crop_rect]
+        doc_w = getattr(self.document, "width", None)
+        doc_h = getattr(self.document, "height", None)
+        if doc_w is None and hasattr(self.document, "state"):
+            doc_w = getattr(self.document.state, "width", None)
+            doc_h = getattr(self.document.state, "height", None)
+        if doc_w is not None and doc_h is not None:
+            cx1 = max(0, min(doc_w, x1))
+            cy1 = max(0, min(doc_h, y1))
+            cx2 = max(0, min(doc_w, x2))
+            cy2 = max(0, min(doc_h, y2))
+            return cx2 > cx1 and cy2 > cy1
+        return x2 > x1 and y2 > y1
+
+    def _apply_domain(self, rect: Tuple[int, int, int, int]) -> bool:
         if hasattr(self.document, "apply_crop_domain"):
-            self.document.apply_crop_domain(rect)
+            res = self.document.apply_crop_domain(rect)
+            return True if res is None else bool(res)
         elif hasattr(self.document, "_controller") and hasattr(self.document._controller, "apply_crop_domain"):
-            self.document._controller.apply_crop_domain(rect)
+            res = self.document._controller.apply_crop_domain(rect)
+            return True if res is None else bool(res)
         else:
             self.document.crop_document(rect)
+            return True
 
     def execute(self) -> None:
         if self._after_snap is not None:
             self.redo()
             return
+        if self._before_snap is None and hasattr(self.document, "create_snapshot"):
+            self._before_snap = self.document.create_snapshot()
         self._apply_domain(self.crop_rect)
         if hasattr(self.document, "create_snapshot"):
             self._after_snap = self.document.create_snapshot()

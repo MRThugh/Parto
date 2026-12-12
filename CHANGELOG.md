@@ -10,6 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Multi-Layer Intent System (`parto/intent/`, `INTENT_ARCHITECTURE.md`)**:
+  - Implemented 9-layer decoupled bilingual (English / Persian / mixed) intent pipeline sitting strictly above Architecture 2.0: Conversation Manager, Input Normalization (Arabic→Persian glyph map, Persian/Arabic numerals, dimensions/percentages, compound-aware clause splitting), Deterministic Offline Intent Recognizer, Context & Anaphora Resolution, Capability Registry (24 typed `cap.*` operations, zero arbitrary code/shell execution), Action Planner, Permission & Precondition Validator, Transactional Execution Adapter (`HistoryManager.transaction()` rollback on failure/cancellation), and Result Verifier.
+- **Optional External AI Provider & Security Boundary (`parto/intent/providers/`, `parto/intent/security.py`, `parto/ui/dialogs/ai_settings.py`)**:
+  - Implemented dual-mode provider factory (`NativeIntentProvider` offline default + optional `OpenAICompatibleProvider` via stdlib `urllib.request`) with strict tool-schema validation, restricted metadata-only context sharing, timeouts, cancellation, and masked audit logging.
+  - Added isolated `CredentialStore` (OS keyring / `0o600` credentials store separate from settings JSON) and `AISettingsDialog` with non-blocking connection probing.
+- **Intent Chat Dock Panel (`parto/ui/panels/intent_chat.py`, `F6`)**:
+  - Integrated dockable Command Assistant into `MainWindow`, `DockAnimator`, `EditorMenuBar` (`View -> Command Assistant`), and full runtime EN/FA + RTL/LTR localization (expanded EN/FA catalogs to **403 top-level entries / 404 leaf strings** with 100% parity).
+  - Runs recognition/AI planning off the UI thread while executing all domain mutations and confirmation gates safely on the Qt main thread with full Undo/Redo parity.
+- **Audit, Bugfix & Stabilization Verification**:
+  - Produced `AUDIT_REPORT.md`, `BUGFIX_LOG.md`, and `TEST_REPORT.md` plus 13 regression tests (`tests/regression/test_stabilization_audit_fixes.py`), expanding the verified test suite to **425 passing tests** (`0` failed, `0` skipped) and verified clean wheel packaging in `pyproject.toml`.
+
 - **Localization Core Remediation & Hardening (`parto/localization/`)**:
   - Implemented transactional runtime locale switching with atomic rollback upon catalog validation or strict persistence failure.
   - Defined explicit settings persistence failure contract: default resilient mode (`strict_persistence=False`) treats persistence failure as a non-fatal side effect while exposing `last_persistence_succeeded` and `last_persistence_error`; strict mode (`strict_persistence=True`) enforces atomic rollback.

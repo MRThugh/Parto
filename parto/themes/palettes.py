@@ -6,50 +6,61 @@ Author: Ali Kamrani (MRThugh)
 
 from typing import Dict, Any, Optional
 import os
+import tempfile
 
 _ASSET_CACHE_DIR: Optional[str] = None
+
+
+def _ensure_svg_file(path: str, svg_content: str) -> bool:
+    if os.path.exists(path):
+        return True
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(svg_content)
+        return True
+    except OSError:
+        return False
 
 
 def get_spinbox_arrow_icons(theme_key: str, palette: Dict[str, str]) -> Dict[str, str]:
     """
     Ensure resolution-independent SVG arrow icons for QSpinBox / QDoubleSpinBox exist and return paths.
+    Falls back to user temp cache if package assets directory is read-only.
     """
     global _ASSET_CACHE_DIR
     if _ASSET_CACHE_DIR is None:
-        base = os.path.join(os.path.dirname(__file__), "..", "resources", "assets")
-        os.makedirs(base, exist_ok=True)
-        _ASSET_CACHE_DIR = base
+        base = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "resources", "assets"))
+        if os.path.isdir(base):
+            _ASSET_CACHE_DIR = base
+        else:
+            try:
+                os.makedirs(base, exist_ok=True)
+                _ASSET_CACHE_DIR = base
+            except OSError:
+                _ASSET_CACHE_DIR = os.path.join(tempfile.gettempdir(), "parto_assets")
+                os.makedirs(_ASSET_CACHE_DIR, exist_ok=True)
 
     text_color = palette.get("text", "#f4f4f5")
     muted_color = palette.get("text_muted", "#71717a")
 
-    up_path = os.path.join(_ASSET_CACHE_DIR, f"spin_up_{theme_key}.svg")
-    down_path = os.path.join(_ASSET_CACHE_DIR, f"spin_down_{theme_key}.svg")
-    up_dis_path = os.path.join(_ASSET_CACHE_DIR, f"spin_up_disabled_{theme_key}.svg")
-    down_dis_path = os.path.join(_ASSET_CACHE_DIR, f"spin_down_disabled_{theme_key}.svg")
-
-    if not os.path.exists(up_path):
-        with open(up_path, "w", encoding="utf-8") as f:
-            f.write(f'<svg xmlns="http://www.w3.org/2000/svg" width="8" height="5" viewBox="0 0 8 5"><polygon points="4,0 0,5 8,5" fill="{text_color}"/></svg>')
-
-    if not os.path.exists(down_path):
-        with open(down_path, "w", encoding="utf-8") as f:
-            f.write(f'<svg xmlns="http://www.w3.org/2000/svg" width="8" height="5" viewBox="0 0 8 5"><polygon points="4,5 0,0 8,0" fill="{text_color}"/></svg>')
-
-    if not os.path.exists(up_dis_path):
-        with open(up_dis_path, "w", encoding="utf-8") as f:
-            f.write(f'<svg xmlns="http://www.w3.org/2000/svg" width="8" height="5" viewBox="0 0 8 5"><polygon points="4,0 0,5 8,5" fill="{muted_color}"/></svg>')
-
-    if not os.path.exists(down_dis_path):
-        with open(down_dis_path, "w", encoding="utf-8") as f:
-            f.write(f'<svg xmlns="http://www.w3.org/2000/svg" width="8" height="5" viewBox="0 0 8 5"><polygon points="4,5 0,0 8,0" fill="{muted_color}"/></svg>')
-
-    return {
-        "up": up_path.replace(os.sep, "/"),
-        "down": down_path.replace(os.sep, "/"),
-        "up_disabled": up_dis_path.replace(os.sep, "/"),
-        "down_disabled": down_dis_path.replace(os.sep, "/"),
+    specs = {
+        "up": (f"spin_up_{theme_key}.svg", f'<svg xmlns="http://www.w3.org/2000/svg" width="8" height="5" viewBox="0 0 8 5"><polygon points="4,0 0,5 8,5" fill="{text_color}"/></svg>'),
+        "down": (f"spin_down_{theme_key}.svg", f'<svg xmlns="http://www.w3.org/2000/svg" width="8" height="5" viewBox="0 0 8 5"><polygon points="4,5 0,0 8,0" fill="{text_color}"/></svg>'),
+        "up_disabled": (f"spin_up_disabled_{theme_key}.svg", f'<svg xmlns="http://www.w3.org/2000/svg" width="8" height="5" viewBox="0 0 8 5"><polygon points="4,0 0,5 8,5" fill="{muted_color}"/></svg>'),
+        "down_disabled": (f"spin_down_disabled_{theme_key}.svg", f'<svg xmlns="http://www.w3.org/2000/svg" width="8" height="5" viewBox="0 0 8 5"><polygon points="4,5 0,0 8,0" fill="{muted_color}"/></svg>'),
     }
+
+    result: Dict[str, str] = {}
+    fallback_dir = os.path.join(tempfile.gettempdir(), "parto_assets")
+    for key, (filename, svg) in specs.items():
+        candidate = os.path.join(_ASSET_CACHE_DIR, filename)
+        if not _ensure_svg_file(candidate, svg):
+            candidate = os.path.join(fallback_dir, filename)
+            _ensure_svg_file(candidate, svg)
+        result[key] = candidate.replace(os.sep, "/")
+
+    return result
 
 THEME_PALETTES: Dict[str, Dict[str, str]] = {
     "dark": {

@@ -21,8 +21,17 @@ SUPPORTED_FILTERS: List[str] = [
 ]
 
 
+def _expand_palette_if_needed(image: Image.Image) -> Image.Image:
+    """Expand palette ('P') images while preserving transparency info if present."""
+    if image.mode == "P":
+        target_mode = "RGBA" if "transparency" in getattr(image, "info", {}) else "RGB"
+        return image.convert(target_mode)
+    return image
+
+
 def filter_grayscale(image: Image.Image) -> Image.Image:
     """Convert image to grayscale while preserving alpha transparency."""
+    image = _expand_palette_if_needed(image)
     if image.mode in ("RGBA", "LA"):
         alpha = image.split()[-1]
         gray = image.convert("L").convert("RGB")
@@ -33,6 +42,7 @@ def filter_grayscale(image: Image.Image) -> Image.Image:
 
 def filter_sepia(image: Image.Image) -> Image.Image:
     """NumPy-vectorized warm photographic Sepia filter preserving alpha."""
+    image = _expand_palette_if_needed(image)
     has_alpha = image.mode in ("RGBA", "LA")
     alpha_channel: Optional[Image.Image] = None
 
@@ -67,6 +77,7 @@ def filter_sepia(image: Image.Image) -> Image.Image:
 
 def filter_invert(image: Image.Image) -> Image.Image:
     """Invert image colors (negative) while keeping alpha channel untouched."""
+    image = _expand_palette_if_needed(image)
     has_alpha = image.mode in ("RGBA", "LA")
     alpha_channel: Optional[Image.Image] = None
 

@@ -7,9 +7,14 @@ Author: Ali Kamrani (MRThugh)
 """
 
 from __future__ import annotations
-from typing import Optional
+from typing import Any, Optional
 from PySide6.QtCore import Qt, QObject, QVariantAnimation, QEasingCurve, Signal
 from PySide6.QtWidgets import QMainWindow, QDockWidget, QWidget
+from shiboken6 import isValid as _qt_is_valid
+
+
+def _is_alive(obj: Any) -> bool:
+    return obj is not None and _qt_is_valid(obj)
 
 
 class DockAnimator(QObject):
@@ -38,8 +43,16 @@ class DockAnimator(QObject):
 
         # Keep target visible in sync if user closes dock through title bar 'X'
         self.dock.visibilityChanged.connect(self._on_dock_visibility_changed)
+        self.dock.destroyed.connect(self._on_target_destroyed)
+        self.main_window.destroyed.connect(self._on_target_destroyed)
+
+    def _on_target_destroyed(self, *_: Any) -> None:
+        if _is_alive(self.anim) and self.anim.state() == QVariantAnimation.Running:
+            self.anim.stop()
 
     def _on_dock_visibility_changed(self, visible: bool) -> None:
+        if not _is_alive(self) or not _is_alive(self.dock):
+            return
         if not self.is_animating():
             self._target_visible = visible
 
@@ -123,13 +136,17 @@ class DockAnimator(QObject):
             self.anim.setEndValue(end_w)
 
             def _on_expand_step(val):
+                if not (_is_alive(container) and _is_alive(self.dock) and _is_alive(self.main_window)):
+                    return
                 v = int(val)
                 container.setMaximumWidth(v)
                 self.main_window.resizeDocks([self.dock], [max(1, v)], Qt.Horizontal)
 
             def _on_expand_done():
-                container.setMaximumWidth(16777215)
-                self.animation_finished.emit(True)
+                if _is_alive(container):
+                    container.setMaximumWidth(16777215)
+                if _is_alive(self):
+                    self.animation_finished.emit(True)
 
             self.anim.valueChanged.connect(_on_expand_step)
             self.anim.finished.connect(_on_expand_done)
@@ -160,15 +177,19 @@ class DockAnimator(QObject):
             self.anim.setEndValue(end_w)
 
             def _on_collapse_step(val):
+                if not (_is_alive(container) and _is_alive(self.dock) and _is_alive(self.main_window)):
+                    return
                 v = int(val)
                 container.setMaximumWidth(v)
                 self.main_window.resizeDocks([self.dock], [max(1, v)], Qt.Horizontal)
 
             def _on_collapse_done():
-                container.setMaximumWidth(16777215)
-                if not self._target_visible:
+                if _is_alive(container):
+                    container.setMaximumWidth(16777215)
+                if _is_alive(self) and _is_alive(self.dock) and not self._target_visible:
                     self.dock.hide()
-                self.animation_finished.emit(False)
+                if _is_alive(self):
+                    self.animation_finished.emit(False)
 
             self.anim.valueChanged.connect(_on_collapse_step)
             self.anim.finished.connect(_on_collapse_done)

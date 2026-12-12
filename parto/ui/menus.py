@@ -165,6 +165,28 @@ class EditorMenuBar:
             window.adjustments_dock.visibilityChanged.connect(_sync_adj_action)
             window.act_tadj = act_tadj.action
 
+        if hasattr(window, "intent_dock"):
+            act_tintent = sm.register("view_intent_chat", t("action.view.intent_chat"), "View", "F6", t("action.view.intent_chat_desc"), view_menu.addAction(t("action.view.intent_chat")))
+            act_tintent.action.setCheckable(True)
+            act_tintent.action.setChecked(window.intent_dock.isVisible())
+            if hasattr(window, "set_intent_dock_visible"):
+                act_tintent.action.toggled.connect(lambda checked: window.set_intent_dock_visible(checked, animate=True))
+            else:
+                act_tintent.action.toggled.connect(window.intent_dock.setVisible)
+
+            def _sync_intent_action(vis: bool):
+                try:
+                    action = act_tintent.action
+                    if action is not None and action.isChecked() != vis:
+                        action.blockSignals(True)
+                        action.setChecked(vis)
+                        action.blockSignals(False)
+                except (RuntimeError, AttributeError):
+                    pass
+
+            window.intent_dock.visibilityChanged.connect(_sync_intent_action)
+            window.act_tintent = act_tintent.action
+
         # ==========================================
         # 4. IMAGE MENU
         # ==========================================
@@ -495,6 +517,7 @@ class EditorMenuBar:
         _update_act("act_fullscreen", "view_fullscreen", "action.view.fullscreen", "action.view.fullscreen_desc")
         _update_act("act_tlayers", "view_layers", "action.view.layers", "action.view.layers_desc")
         _update_act("act_tadj", "view_adjustments", "action.view.adjustments", "action.view.adjustments_desc")
+        _update_act("act_tintent", "view_intent_chat", "action.view.intent_chat", "action.view.intent_chat_desc")
 
         # Image
         _update_act("act_rcw", "img_rot_cw", "action.image.rotate_cw", "action.image.rotate_cw_desc")

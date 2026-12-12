@@ -57,18 +57,22 @@
   - Smooth 200ms crossfade animation (`transition_theme`) using `QGraphicsOpacityEffect` and `QPropertyAnimation`.
 - **Localization Core Subsystem (`parto/localization/`, [`docs/LOCALIZATION.md`](docs/LOCALIZATION.md))**:
   - Independent, UI-decoupled internationalization service managing runtime locale switching, catalog discovery, translation fallback chains, and layout direction synchronization.
-  - Bundled factory catalogs for **English** (LTR) and **Persian / فارسی** (RTL), each with 359 top-level translation entries (360 recursively flattened leaf string values) and 100% key parity.
+  - Bundled factory catalogs for **English** (LTR) and **Persian / فارسی** (RTL), each with 403 top-level translation entries (404 recursively flattened leaf string values) and 100% key parity.
   - Dynamic layout direction synchronization updating `QApplication.setLayoutDirection` and top-level windows (`Qt.LeftToRight` $\leftrightarrow$ `Qt.RightToLeft`).
   - Atomic runtime switching: validates candidate catalogs prior to commit, preserving previous valid locale and text direction if candidate validation fails.
   - Duplicate JSON key detection in `LanguageCatalogLoader` preventing silent overwrite, with directory-to-metadata identifier consistency verification.
   - Explicit persistence failure contract: default resilient mode (`strict_persistence=False`) keeps the active session in the new locale while displaying a notification toast; strict mode (`strict_persistence=True`) atomically rolls back locale and layout direction.
   - Subscriber and UI refresh isolation: exceptions in individual widget retranslation callbacks are isolated and recorded in diagnostics (`last_listener_failures`, `last_refresh_completed`) without aborting other subscribers.
-  - Future Intent Subsystem integration contract via `format_intent_response()` for localized messages in background and automation tasks.
-  - *Verification Status:* 55 Localization tests passing (29 core unit tests, 23 validation and parity tests, and 3 offscreen Qt state preservation integration tests). See [`docs/LOCALIZATION.md`](docs/LOCALIZATION.md) for full documentation.
+  - Bilingual Intent response formatting via `format_intent_response()` for localized execution outcomes.
+  - *Verification Status:* Localization core, catalog parity, and offscreen Qt state preservation tests passing. See [`docs/LOCALIZATION.md`](docs/LOCALIZATION.md) for full documentation.
+- **Multi-Layer Bilingual Intent System & Command Assistant (`F6`, `parto/intent/`, [`INTENT_ARCHITECTURE.md`](INTENT_ARCHITECTURE.md))**:
+  - 9-layer deterministic intent pipeline (`ConversationManager` -> `InputNormalizer` -> `IntentRecognizer` -> `ContextManager` -> `CapabilityRegistry` -> `ActionPlanner` -> `PermissionValidator` -> `ExecutionAdapter` -> `ResultVerifier`) supporting **English**, **Persian (فارسی)**, and mixed-language commands completely offline.
+  - Safe execution strictly through typed `cap.*` capabilities (`HistoryManager.transaction()` atomic rollback, virtual multi-step precondition simulation, duplicate-name disambiguation, and destructive-action confirmation prompts).
+  - Optional external OpenAI-compatible AI provider (`OpenAICompatibleProvider`) with masked credentials (`CredentialStore` via OS keyring / isolated `0o600` credential file), strict unregistered tool rejection, restricted context metadata sharing, and non-blocking `IntentChatDock` execution.
 - **High-DPI Vector Icon System**:
   - Resolution-independent icons rendered via `QPainter` paths with canonical alias normalization.
-- **Automated QA & Test Suite (384 Test Cases)**:
-  - 384 test cases defined across 44 test files validating document state isolation, transform engines, compositing, storage adapters, brush studio properties, presets, dab generation, layers, command history, shortcuts, localization catalogs, failure rollback, state preservation, and theme palettes. (Full suite passes in headless Qt environments; pure Python/headless unit tests run without Qt).
+- **Automated QA & Test Suite (425 Test Cases)**:
+  - 425 test cases across unit, integration, regression, and offscreen Qt UI suites validating document state isolation, transform engines, compositing, storage adapters, brush studio properties, presets, dab generation, layers, command history, shortcuts, localization catalogs, intent execution, AI provider security, and theme palettes.
 
 ---
 
@@ -267,6 +271,7 @@ Parto features a normalized, zero-conflict shortcut system registered through `S
 ### Layers & View
 | Shortcut | Action | Description |
 | :--- | :--- | :--- |
+| `F6` | Toggle Command Assistant | Show/hide bilingual EN/FA Intent Chat dock |
 | `F7` | Toggle Layers Panel | Show/hide multi-layer management dock |
 | `F8` | Toggle Adjustments | Show/hide real-time color adjustments dock |
 | `Ctrl+Shift+N` | New Layer | Create a new transparent layer |
@@ -293,27 +298,27 @@ Parto features a normalized, zero-conflict shortcut system registered through `S
 
 ## Testing & QA Status
 
-Parto maintains an automated test suite containing **357 test cases** across 44 test files covering image processing routines, document state isolation, transform engines, compositing, storage adapters, brush studio properties, dab generation, presets, layers, command history, dialogs, format conversions, localization catalogs, failure rollback, state preservation, and theme transitions.
+Parto maintains an automated test suite containing **425 test cases** covering image processing routines, document state isolation, transform engines, compositing, storage adapters, brush studio properties, dab generation, presets, layers, command history, dialogs, format conversions, localization catalogs, failure rollback, state preservation, theme transitions, the Multi-Layer Intent System, external AI provider security, and Intent Chat UI integration.
 
 ### Test Execution Status:
-- **Localization Core Unit Suite (`tests/unit/test_localization_core.py`)**: 26 unit tests verifying catalog loading, validation, pluralization, safe interpolation, fallback resolution, subscriber isolation, and rollback semantics. Runs in pure Python environments without Qt.
-- **Editor State Preservation Integration Suite (`tests/integration/test_locale_state_preservation.py`)**: 2 end-to-end integration tests verifying preservation of document identity, dirty modification flag, layer stacks, undo/redo history, brush settings, active tools, zoom factors, and themes across language switches. *Requires PySide6 and Pillow; verification is pending in environments lacking GUI dependencies.*
-- **Full Regression Suite**: 357 test cases verified passing in full CI environments (Ubuntu 22.04 with PySide6, Pillow, NumPy, and offscreen Qt).
+- **Full Verified Suite**: **425 passed, 0 failed, 0 skipped** via `QT_QPA_PLATFORM=offscreen python3.10 -m pytest` (see [`TEST_REPORT.md`](TEST_REPORT.md) and [`BUGFIX_LOG.md`](BUGFIX_LOG.md)).
+- **Intent & AI Provider Suites (`tests/unit/test_intent_layers.py`, `tests/integration/test_intent_pipeline.py`, `tests/unit/test_ai_provider.py`, `tests/ui/test_intent_chat_ui.py`)**: 18 tests verifying bilingual EN/FA/mixed normalization, 24 typed capabilities, atomic multi-step rollback, credential masking, strict tool rejection, and `IntentChatDock` (`F6`) main-window integration.
+- **Packaging & Wheel Verification**: Standard `pyproject.toml` wheel build and clean target installation verified (`parto==0.3.1`, bundled locales, SVG assets, and capability registry intact).
 
 ### Running Tests:
 
 ```bash
-# Run localization core unit tests (pure Python / headless fallback, 26 tests)
-python3 -m pytest tests/unit/test_localization_core.py -v
+# Run full test suite in headless/offscreen Qt environment (425 tests)
+QT_QPA_PLATFORM=offscreen python3.10 -m pytest
 
-# Run editor state preservation integration tests (requires PySide6 and Pillow)
-QT_QPA_PLATFORM=offscreen python3 -m pytest tests/integration/test_locale_state_preservation.py -v
+# Run localization unit & validation checks
+python3.10 -m pytest tests/unit/test_localization_core.py tests/unit/test_localization_validation.py -v
 
-# Run full test suite (requires PySide6, Pillow, NumPy, and pytest)
-QT_QPA_PLATFORM=offscreen python3 -m pytest
+# Run intent system, AI provider, and Intent Chat UI tests
+QT_QPA_PLATFORM=offscreen python3.10 -m pytest tests/unit/test_intent_layers.py tests/integration/test_intent_pipeline.py tests/unit/test_ai_provider.py tests/ui/test_intent_chat_ui.py -v
 ```
 
-See [`tests/README.md`](tests/README.md) for complete details on test layout, environment requirements, and execution guidelines.
+See [`TEST_REPORT.md`](TEST_REPORT.md) and [`tests/README.md`](tests/README.md) for full details on test execution and packaging verification.
 
 ---
 

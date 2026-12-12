@@ -130,6 +130,10 @@ class DuplicateLayerCommand(Command):
         self.duplicated_layer = duplicated_layer if duplicated_layer is not None else original_layer.duplicate()
         self.index = index
 
+    def can_execute(self) -> bool:
+        stack = _get_stack(self.target)
+        return self.original_layer in stack.layers
+
     def execute(self) -> None:
         stack = _get_stack(self.target)
         if self.index < 0 and self.original_layer in stack.layers:
@@ -218,6 +222,10 @@ class MergeDownCommand(Command):
         self.upper_layer = upper_layer.clone() if upper_layer else None
         self.lower_layer = lower_layer.clone() if lower_layer else None
         self.merged_layer = merged_layer.clone() if merged_layer else None
+
+    def can_execute(self) -> bool:
+        stack = _get_stack(self.target)
+        return 0 < self.upper_index < len(stack) and self.lower_index >= 0
 
     def execute(self) -> None:
         stack = _get_stack(self.target)
@@ -387,11 +395,16 @@ class RenameLayerCommand(Command):
         self.old_name = old_name
         self.new_name = new_name
 
+    def can_execute(self) -> bool:
+        return self.layer is not None and bool(self.new_name is not None and str(self.new_name).strip())
+
     def execute(self) -> None:
-        self.layer.name = self.new_name
+        self.layer.name = str(self.new_name).strip()
+        _invalidate(self.target)
 
     def redo(self) -> None:
         self.execute()
 
     def undo(self) -> None:
         self.layer.name = self.old_name
+        _invalidate(self.target)

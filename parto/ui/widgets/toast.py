@@ -35,6 +35,8 @@ class Toast(QWidget):
         self.anim = QPropertyAnimation(self.opacity_effect, b"opacity", self)
         self.anim.setDuration(220)
         self.anim.setEasingCurve(QEasingCurve.OutCubic)
+        self.anim.finished.connect(self._on_anim_finished)
+        self._is_fading_out: bool = False
 
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
@@ -54,6 +56,7 @@ class Toast(QWidget):
             h = self.height()
             self.move((pw - w) // 2, ph - h - 50)
 
+        self._is_fading_out = False
         self.show()
         self.raise_()
         self.anim.stop()
@@ -64,15 +67,17 @@ class Toast(QWidget):
         self.timer.start(duration_ms)
 
     def _fade_out(self):
+        self._is_fading_out = True
         self.anim.stop()
         self.anim.setStartValue(1.0)
         self.anim.setEndValue(0.0)
-        self.anim.finished.connect(self._on_fade_out_finished)
         self.anim.start()
 
+    def _on_anim_finished(self):
+        if self._is_fading_out:
+            self._is_fading_out = False
+            self.hide()
+
     def _on_fade_out_finished(self):
-        try:
-            self.anim.finished.disconnect(self._on_fade_out_finished)
-        except RuntimeError:
-            pass
+        self._is_fading_out = False
         self.hide()

@@ -403,8 +403,10 @@ class BrushTool:
             return False
 
         self.start_stroke(scene_pos, doc)
-        doc.invalidate_composite()
-        canvas.update_composite_pixmap()
+        if hasattr(doc, "invalidate_composite"):
+            doc.invalidate_composite()
+        else:
+            canvas.update_composite_pixmap()
         return True
 
     def mouse_move(self, event: QMouseEvent, scene_pos: QPointF, canvas: Any) -> bool:
@@ -416,8 +418,10 @@ class BrushTool:
             return False
 
         self.continue_stroke(scene_pos, doc)
-        doc.invalidate_composite()
-        canvas.update_composite_pixmap()
+        if hasattr(doc, "invalidate_composite"):
+            doc.invalidate_composite()
+        else:
+            canvas.update_composite_pixmap()
         return True
 
     def mouse_release(self, event: QMouseEvent, scene_pos: QPointF, canvas: Any) -> bool:

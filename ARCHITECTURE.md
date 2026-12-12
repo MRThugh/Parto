@@ -325,13 +325,31 @@ Parto v0.4.0 establishes a robust, decoupled, and failure-tolerant international
    - **Strict Mode (`strict_persistence=True`)**: If disk writing fails, an atomic rollback is triggered: the active locale reverts to the previous working locale, `QApplication.setLayoutDirection` is restored to the previous direction, `last_persistence_succeeded = False` is set, and `set_locale()` returns `False`.
 9. **UI Refresh Pipeline (`MainWindow._on_locale_changed`)**:
    - Handles `locale_changed` signal by updating window layout direction and title.
-   - Retranslates attached modular components (`toolbar`, `statusbar`, `welcome_screen`, `crop_bar`, `brush_bar`, `layers_dock`, `adjustments_dock`, `brush_dock`) and menus (`EditorMenuBar.retranslate_menus`) in isolated blocks.
+   - Retranslates attached modular components (`toolbar`, `statusbar`, `welcome_screen`, `crop_bar`, `brush_bar`, `layers_dock`, `adjustments_dock`, `brush_dock`, `intent_dock`) and menus (`EditorMenuBar.retranslate_menus`) in isolated blocks.
    - Dispatches user feedback toast (`toast.language_switched` or `toast.language_switched_not_saved`).
-   - *Limitation:* In-flight open dialogs (e.g. `ResizeDialog`, `AboutDialog`) are not dynamically retranslated in-place; their localized labels are bound upon instantiation.
+   - *Limitation:* In-flight open modal dialogs are bound at instantiation (except `AISettingsDialog`, which exposes explicit `retranslate_ui()`).
 10. **State Preservation Guarantee & Verification Status**:
     - The localization subsystem strictly isolates document state, canvas geometry, layer stacks, undo/redo history, brush tool parameters, zoom factor, and active theme from language switching.
-    - *Verification Evidence:* 26 core unit tests in `tests/unit/test_localization_core.py` pass; end-to-end integration test (`tests/integration/test_locale_state_preservation.py`) verification is pending execution in environments equipped with PySide6.
-11. **Future Intent Subsystem Integration Contract**:
-    - Exposes `format_intent_response(key, locale=None, **kwargs)` for headless CLI, background tasks, and future automation workflows.
-    - Note: This is an architectural formatting contract rather than an autonomous NLP/agent implementation.
+    - *Verification Evidence:* All 56 localization unit, AST parity, and offscreen Qt state-preservation tests pass.
 
+---
+
+## 8. Multi-Layer Intent System & Optional AI Provider (`parto/intent/`)
+
+Parto implements a 9-layer intent pipeline sitting strictly above Architecture 2.0:
+
+1. **Layer 1 — Conversation Manager (`parto/intent/conversation.py`)**: Orchestrates turns, clarifications, pending confirmations, cancellation, and splits worker-safe `prepare_turn()` from Qt main-thread `finalize_turn()`.
+2. **Layer 2 — Language Detection & Input Normalization (`parto/intent/normalization.py`)**: Detects EN/FA/mixed text, normalizes Arabic/Persian glyphs and numerals (`۰–۹`, `٠–٩`), extracts dimensions/percentages, and splits multi-step clauses while preserving Persian compound expressions.
+3. **Layer 3 — Intent Recognition (`parto/intent/recognizer.py`)**: Deterministic offline EN/FA/mixed rule engine (Native mode) or pluggable `IntentProvider`.
+4. **Layer 4 — Context & Reference Resolution (`parto/intent/context.py`)**: Resolves anaphora (`"that layer"`, `"همون لایه"`, `"شفافیتش"`), detects duplicate-name ambiguity, and exports privacy-filtered snapshots (`export_restricted_snapshot()`).
+5. **Layer 5 — Capability Registry (`parto/intent/registry.py`)**: Catalogs 24 typed, bounded capabilities (`cap.*`) and OpenAI JSON tool schemas with zero arbitrary code/shell execution.
+6. **Layer 6 — Action Planner (`parto/intent/planner.py`)**: Compiles ordered `ExecutionPlan` steps with dependencies and `use_transaction=True` for multi-step mutations.
+7. **Layer 7 — Permission & Precondition Validator (`parto/intent/validator.py`)**: Simulates virtual multi-step document state, enforces schema types/ranges, domain preconditions, and user `AgentPermissions`.
+8. **Layer 8 — Execution Adapter (`parto/intent/executor.py`)**: Executes strictly via `Document`, `DocumentController`, `HistoryManager`, `Canvas`, and `BrushTool` inside `HistoryManager.transaction()` for atomic rollback on error or cancellation.
+9. **Layer 9 — Result Verification (`parto/intent/verifier.py`)**: Compares pre/post `StateSnapshot`s and produces honest localized EN/FA outcomes.
+
+### Dual-Mode Provider & Credential Security (`parto/intent/providers/`, `parto/intent/security.py`)
+
+- **Native Offline Mode** (`NativeIntentProvider`): 100% offline default requiring zero keys or network access.
+- **Optional External AI Mode** (`OpenAICompatibleProvider`): Uses stdlib `urllib.request`, rejects unregistered tools, receives restricted metadata only, and stores keys in isolated `CredentialStore` (OS keyring or `0o600` `~/.parto/credentials.json`), masked in UI and audit logs.
+- **UI Integration**: `IntentChatDock` (`F6`) and `AISettingsDialog` run HTTP/recognition probes off the UI thread while executing all domain mutations on the Qt main thread. See [`INTENT_ARCHITECTURE.md`](INTENT_ARCHITECTURE.md) for full details.

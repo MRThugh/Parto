@@ -1,0 +1,262 @@
+# parto/intent/security.py
+"""
+Parto Multi-Layer Intent System — Security, Isolated Credential Storage,
+AI Preferences Persistence, and Masked Audit Logging
+Author: Ali Kamrani (MRThugh)
+"""
+
+from __future__ import annotations
+from dataclasses import asdict, dataclass, field
+import json
+import os
+import tempfile
+import time
+from typing import Any, Dict, List, Optional
+
+from .models import AgentPermissions
+
+
+def mask_secret(secret: Optional[str]) -> str:
+    """Return an irreversible masked preview of an API key or secret."""
+    if not secret:
+        return ""
+    s = str(secret).strip()
+    if len(s) <= 8:
+        return "*" * len(s) if s else ""
+    return f"{s[:4]}...{s[-4:]}"
+
+
+def _default_parto_dir() -> str:
+    return os.path.join(os.path.expanduser("~"), ".parto")
+
+
+class CredentialStore:
+    """
+    Isolated credential storage for optional external AI API keys.
+    Prefers OS keyring when available and working; falls back to an isolated
+    0600 credentials file outside general application settings.
+    """
+
+    SERVICE_NAME = "parto.ai"
+    DEFAULT_ACCOUNT = "external_api_key"
+
+    def __init__(self, base_dir: Optional[str] = None, use_keyring: bool = True):
+        self.base_dir = base_dir or _default_parto_dir()
+        self.credentials_path = os.path.join(self.base_dir, "credentials.json")
+        self._use_keyring = use_keyring
+
+    def _try_keyring(self) -> Optional[Any]:
+        if not self._use_keyring:
+            return None
+        try:
+            import keyring  # type: ignore
+            # Verify backend is active and not fail backend
+            backend = keyring.get_keyring()
+            if "fail" in type(backend).__name__.lower():
+                return None
+            return keyring
+        except Exception:
+            return None
+
+    def set_api_key(self, api_key: str, account: str = DEFAULT_ACCOUNT) -> None:
+        cleaned = (api_key or "").strip()
+        if not cleaned:
+            self.delete_api_key(account)
+            return
+
+        kr = self._try_keyring()
+        if kr is not None:
+            try:
+                kr.set_password(self.SERVICE_NAME, account, cleaned)
+                return
+            except Exception:
+                pass
+
+        data = self._read_file()
+        data[account] = cleaned
+        self._write_file_secure(data)
+
+    def get_api_key(self, account: str = DEFAULT_ACCOUNT) -> Optional[str]:
+        kr = self._try_keyring()
+        if kr is not None:
+            try:
+                val = kr.get_password(self.SERVICE_NAME, account)
+                if val:
+                    return val
+            except Exception:
+                pass
+        data = self._read_file()
+        val = data.get(account)
+        return str(val) if val else None
+
+    def has_api_key(self, account: str = DEFAULT_ACCOUNT) -> bool:
+        return bool(self.get_api_key(account))
+
+    def get_masked_api_key(self, account: str = DEFAULT_ACCOUNT) -> str:
+        return mask_secret(self.get_api_key(account))
+
+    def delete_api_key(self, account: str = DEFAULT_ACCOUNT) -> None:
+        kr = self._try_keyring()
+        if kr is not None:
+            try:
+                kr.delete_password(self.SERVICE_NAME, account)
+            except Exception:
+                pass
+        data = self._read_file()
+        if account in data:
+            del data[account]
+            self._write_file_secure(data)
+
+    def _read_file(self) -> Dict[str, str]:
+        if not os.path.exists(self.credentials_path):
+            return {}
+        try:
+            with open(self.credentials_path, "r", encoding="utf-8") as fh:
+                raw = json.load(fh)
+            return raw if isinstance(raw, dict) else {}
+        except Exception:
+            return {}
+
+    def _write_file_secure(self, data: Dict[str, str]) -> None:
+        os.makedirs(self.base_dir, mode=0o700, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(prefix=".cred_", dir=self.base_dir)
+        try:
+            try:
+                os.chmod(tmp_path, 0o600)
+            except OSError:
+                pass
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(data, fh, indent=2)
+            os.replace(tmp_path, self.credentials_path)
+            try:
+                os.chmod(self.credentials_path, 0o600)
+            except OSError:
+                pass
+        except Exception:
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+            raise
+
+
+@dataclass
+class AIPreferences:
+    """Non-secret configuration for the dual-mode Intent & AI Provider system."""
+    ai_enabled: bool = False
+    mode: str = "native"  # "native" | "ai"
+    provider_type: str = "openai_compatible"
+    endpoint_url: str = "https://api.openai.com/v1/chat/completions"
+    model: str = "gpt-4o-mini"
+    timeout_seconds: float = 20.0
+    permissions: AgentPermissions = field(default_factory=AgentPermissions)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "ai_enabled": bool(self.ai_enabled),
+            "mode": "ai" if self.mode == "ai" else "native",
+            "provider_type": str(self.provider_type),
+            "endpoint_url": str(self.endpoint_url),
+            "model": str(self.model),
+            "timeout_seconds": float(max(2.0, min(120.0, self.timeout_seconds))),
+            "permissions": asdict(self.permissions),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> AIPreferences:
+        pdict = data.get("permissions") or {}
+        perms = AgentPermissions(
+            allow_layer_ops=bool(pdict.get("allow_layer_ops", True)),
+            allow_transforms=bool(pdict.get("allow_transforms", True)),
+            allow_filters=bool(pdict.get("allow_filters", True)),
+            allow_adjustments=bool(pdict.get("allow_adjustments", True)),
+            allow_brush_ops=bool(pdict.get("allow_brush_ops", True)),
+            allow_destructive=bool(pdict.get("allow_destructive", True)),
+            require_confirmation_for_destructive=bool(pdict.get("require_confirmation_for_destructive", True)),
+            allow_document_reset=bool(pdict.get("allow_document_reset", True)),
+        )
+        mode = data.get("mode", "native")
+        return cls(
+            ai_enabled=bool(data.get("ai_enabled", False)),
+            mode="ai" if mode == "ai" else "native",
+            provider_type=str(data.get("provider_type", "openai_compatible")),
+            endpoint_url=str(data.get("endpoint_url", "https://api.openai.com/v1/chat/completions")),
+            model=str(data.get("model", "gpt-4o-mini")),
+            timeout_seconds=float(max(2.0, min(120.0, float(data.get("timeout_seconds", 20.0))))),
+            permissions=perms,
+        )
+
+
+class AIPreferencesStore:
+    """Atomic reader/writer for non-secret AI & permission preferences."""
+
+    def __init__(self, base_dir: Optional[str] = None):
+        self.base_dir = base_dir or _default_parto_dir()
+        self.settings_path = os.path.join(self.base_dir, "ai_settings.json")
+
+    def load(self) -> AIPreferences:
+        if not os.path.exists(self.settings_path):
+            return AIPreferences()
+        try:
+            with open(self.settings_path, "r", encoding="utf-8") as fh:
+                raw = json.load(fh)
+            return AIPreferences.from_dict(raw if isinstance(raw, dict) else {})
+        except Exception:
+            return AIPreferences()
+
+    def save(self, prefs: AIPreferences) -> None:
+        os.makedirs(self.base_dir, exist_ok=True)
+        payload = prefs.to_dict()
+        # Defensive check: ensure secrets are never written into settings JSON
+        payload.pop("api_key", None)
+        fd, tmp_path = tempfile.mkstemp(prefix=".aisettings_", dir=self.base_dir)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh, indent=2)
+            os.replace(tmp_path, self.settings_path)
+        except Exception:
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+            raise
+
+
+class IntentAuditLogger:
+    """Maintains an in-memory + optional file audit trail with secret redaction."""
+
+    def __init__(self, max_entries: int = 200):
+        self.max_entries = max_entries
+        self._entries: List[Dict[str, Any]] = []
+
+    def record(
+        self,
+        provider: str,
+        mode: str,
+        status: str,
+        capabilities: List[str],
+        secrets_to_redact: Optional[List[str]] = None,
+        note: str = "",
+    ) -> Dict[str, Any]:
+        safe_note = note
+        for sec in (secrets_to_redact or []):
+            if sec and sec in safe_note:
+                safe_note = safe_note.replace(sec, mask_secret(sec))
+        entry = {
+            "timestamp": time.time(),
+            "provider": provider,
+            "mode": mode,
+            "status": status,
+            "capabilities": list(capabilities),
+            "note": safe_note,
+        }
+        self._entries.append(entry)
+        if len(self._entries) > self.max_entries:
+            self._entries.pop(0)
+        return entry
+
+    @property
+    def entries(self) -> List[Dict[str, Any]]:
+        return list(self._entries)

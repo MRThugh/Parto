@@ -6,6 +6,7 @@ Author: Ali Kamrani (MRThugh)
 """
 
 from __future__ import annotations
+import logging
 import os
 from enum import Enum
 from typing import Any, Optional, List, Tuple, Callable
@@ -43,6 +44,7 @@ from .widgets.toast import Toast
 from .panels.adjustments import AdjustmentDock
 from .panels.layers_panel import LayersDock
 from .panels.brush_panel import BrushDock, BrushPanel
+from .panels.intent_chat import IntentChatDock
 from .dock_animator import DockAnimator
 from .statusbar import EditorStatusBar
 from .toolbar import EditorToolBar
@@ -53,6 +55,8 @@ from .dialogs.image_info import ImageInfoDialog
 from .dialogs.command_palette import CommandPalette
 from .dialogs.shortcuts_dialog import ShortcutsDialog
 from .dialogs.about import AboutDialog
+
+logger = logging.getLogger(__name__)
 
 
 class SaveResult(Enum):
@@ -193,16 +197,26 @@ class MainWindow(QMainWindow):
         self.tabifyDockWidget(self.adjustments_dock, self.brush_dock)
         self.brush_dock.hide()
 
+        # Intent Chat Dock (Right, tabified with other studio panels)
+        self.intent_dock = IntentChatDock(self.document, main_window=self, parent=self)
+        self.addDockWidget(Qt.RightDockWidgetArea, self.intent_dock)
+        self.tabifyDockWidget(self.brush_dock, self.intent_dock)
+        self.intent_dock.hide()
+
         # Smooth dock transitions
         self.layers_animator = DockAnimator(self, self.layers_dock, target_width=280, duration_ms=200)
         self.adjustments_animator = DockAnimator(self, self.adjustments_dock, target_width=280, duration_ms=200)
         self.brush_animator = DockAnimator(self, self.brush_dock, target_width=280, duration_ms=200)
+        self.intent_animator = DockAnimator(self, self.intent_dock, target_width=320, duration_ms=200)
 
     def toggle_layers_dock(self, animate: bool = True):
         self.layers_animator.toggle(animate=animate)
 
     def toggle_adjustments_dock(self, animate: bool = True):
         self.adjustments_animator.toggle(animate=animate)
+
+    def toggle_intent_dock(self, animate: bool = True):
+        self.intent_animator.toggle(animate=animate)
 
     def toggle_brush_dock(self, animate: bool = True):
         if not self.brush_dock.isVisible():
@@ -227,6 +241,13 @@ class MainWindow(QMainWindow):
         self.adjustments_animator.set_visible(visible, animate=animate)
         sm = get_shortcut_manager()
         defn = sm.get("view_adjustments")
+        if defn and defn.action:
+            defn.action.setChecked(visible)
+
+    def set_intent_dock_visible(self, visible: bool, animate: bool = True):
+        self.intent_animator.set_visible(visible, animate=animate)
+        sm = get_shortcut_manager()
+        defn = sm.get("view_intent_chat")
         if defn and defn.action:
             defn.action.setChecked(visible)
 
@@ -372,6 +393,7 @@ class MainWindow(QMainWindow):
             ("layers_dock", getattr(self, "layers_dock", None)),
             ("adjustments_dock", getattr(self, "adjustments_dock", None)),
             ("brush_dock", getattr(self, "brush_dock", None)),
+            ("intent_dock", getattr(self, "intent_dock", None)),
             ("shortcuts_dialog", getattr(self, "_current_shortcuts_dialog", None)),
             ("about_dialog", getattr(self, "_current_about_dialog", None)),
             ("info_dialog", getattr(self, "_current_info_dialog", None)),
@@ -623,12 +645,16 @@ class MainWindow(QMainWindow):
             return
 
         dlg = ResizeDialog(self.document.width, self.document.height, self)
-        if dlg.exec():
-            nw, nh = dlg.get_dimensions()
-            resample = dlg.get_resample_filter()
-            self.document.resize_document(nw, nh, resample=resample)
-            self.canvas.zoom_fit()
-            self.toast.show_message(t("toast.image_resized", default=f"Resized image to {nw} × {nh} px"))
+        self._current_resize_dialog = dlg
+        try:
+            if dlg.exec():
+                nw, nh = dlg.get_dimensions()
+                resample = dlg.get_resample_filter()
+                self.document.resize_document(nw, nh, resample=resample)
+                self.canvas.zoom_fit()
+                self.toast.show_message(t("toast.image_resized", default=f"Resized image to {nw} × {nh} px"))
+        finally:
+            self._current_resize_dialog = None
 
     # Tool Switching
     def action_tool_move(self):
@@ -764,17 +790,25 @@ class MainWindow(QMainWindow):
             return
 
         dlg = FilterDialog(self.document.active_layer.image, self)
-        if dlg.exec():
-            fname = dlg.get_filter_name()
-            self.document.apply_filter(fname)
-            self.toast.show_message(t("toast.applied_filter", filter=fname.title(), default=f"Applied {fname.title()} filter"))
+        self._current_filter_dialog = dlg
+        try:
+            if dlg.exec():
+                fname = dlg.get_filter_name()
+                self.document.apply_filter(fname)
+                self.toast.show_message(t("toast.applied_filter", filter=fname.title(), default=f"Applied {fname.title()} filter"))
+        finally:
+            self._current_filter_dialog = None
 
     # Command Palette & Cheat Sheet
     def action_show_command_palette(self):
         # Action-driven Command Palette with fallback to registered shortcuts
         actions = self.action_registry.get_all() if hasattr(self, "action_registry") else None
         dlg = CommandPalette(actions, self)
-        dlg.exec()
+        self._current_command_palette = dlg
+        try:
+            dlg.exec()
+        finally:
+            self._current_command_palette = None
 
     def action_show_shortcuts(self):
         dlg = ShortcutsDialog(self)
@@ -822,6 +856,10 @@ class MainWindow(QMainWindow):
     # Window Closing Safeguard
     def closeEvent(self, event: QCloseEvent) -> None:
         if self.maybe_save_unsaved_changes():
+            if hasattr(self, "intent_dock") and hasattr(self.intent_dock, "shutdown"):
+                self.intent_dock.shutdown()
+            if hasattr(self, "async_runner") and hasattr(self.async_runner, "shutdown"):
+                self.async_runner.shutdown()
             event.accept()
         else:
             event.ignore()

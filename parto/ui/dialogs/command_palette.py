@@ -61,11 +61,13 @@ class CommandPalette(QDialog):
                         lambda a=act, c=ctx: a.execute(c),
                     ))
         else:
+            from ...actions.context import get_context_manager
+            ctx = get_context_manager().create_context()
             for item in commands:
                 if hasattr(item, "id") and hasattr(item, "name"):
                     # Action object
-                    from ...actions.context import get_context_manager
-                    ctx = get_context_manager().create_context()
+                    if hasattr(item, "is_enabled") and not item.is_enabled(ctx):
+                        continue
                     self._entries.append((
                         item.id,
                         item.name,

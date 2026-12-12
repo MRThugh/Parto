@@ -436,19 +436,20 @@ class DocumentController:
         self.state.is_modified = True
         self.notify_state_changed()
 
-    def apply_crop_domain(self, rect: Tuple[int, int, int, int]) -> None:
+    def apply_crop_domain(self, rect: Tuple[int, int, int, int]) -> bool:
         if not self.state.has_image:
-            return
+            return False
         crop_res = self.engine.transforms.crop(
             self.state.layer_stack, (self.state.width, self.state.height), rect
         )
         if crop_res is None:
-            return
+            return False
         new_w, new_h = crop_res
         self.state.width = new_w
         self.state.height = new_h
         self.state.is_modified = True
         self.notify_state_changed()
+        return True
 
     # --- Geometric Transformations (Command Orchestration) ---
     def rotate_document(
@@ -533,9 +534,9 @@ class DocumentController:
             return
         target = target_object or getattr(self, "document", None) or self
         cmd = CropCommand(document=target, crop_rect=rect)
-        self.history.execute(cmd)
-        self.state.is_modified = True
-        self.notify_state_changed()
+        if self.history.execute(cmd):
+            self.state.is_modified = True
+            self.notify_state_changed()
 
     # --- Adjustments & Filters (Command Orchestration) ---
     def apply_color_adjustments(

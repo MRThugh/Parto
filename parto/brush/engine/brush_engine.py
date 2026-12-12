@@ -39,6 +39,7 @@ class IBrushEngine(Protocol):
         p2: StrokePoint,
         offset_x: int = 0,
         offset_y: int = 0,
+        include_start: bool = True,
     ) -> bool:
         """Render interpolated segment between two consecutive stroke points."""
         ...
@@ -79,13 +80,14 @@ class RasterBrushEngine:
         p2: StrokePoint,
         offset_x: int = 0,
         offset_y: int = 0,
+        include_start: bool = True,
     ) -> bool:
         x1 = p1.x - offset_x
         y1 = p1.y - offset_y
         x2 = p2.x - offset_x
         y2 = p2.y - offset_y
         return self.renderer.render_segment(
-            target_image, settings, x1, y1, x2, y2
+            target_image, settings, x1, y1, x2, y2, include_start=include_start
         )
 
     def invalidate(self) -> None:

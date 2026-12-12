@@ -64,10 +64,22 @@ class LayerItemWidget(QWidget):
         layout.addStretch()
 
         # Opacity indicator if < 100%
+        self.pct_label = QLabel(self)
+        self.pct_label.setStyleSheet("font-size: 11px; opacity: 0.6;")
+        layout.addWidget(self.pct_label)
+        self.update_row(doc_idx, name, visible, opacity)
+
+    def update_row(self, doc_idx: int, name: str, visible: bool, opacity: float) -> None:
+        self.doc_idx = doc_idx
+        self.name_label.setText(name)
+        if self.visible_state != visible:
+            self.visible_state = visible
+            self._update_eye_icon()
         if opacity < 0.999:
-            pct_lbl = QLabel(f"{int(opacity * 100)}%", self)
-            pct_lbl.setStyleSheet("font-size: 11px; opacity: 0.6;")
-            layout.addWidget(pct_lbl)
+            self.pct_label.setText(f"{int(round(opacity * 100))}%")
+            self.pct_label.show()
+        else:
+            self.pct_label.hide()
 
     def retranslate_ui(self):
         self.vis_btn.setToolTip(t("panel.layers.toggle_vis", default="Toggle Layer Visibility"))
@@ -199,26 +211,41 @@ class LayersDock(QDockWidget):
         self.document.set_layer_visible(doc_idx, new_visible)
 
     def refresh_layers(self):
-        """Rebuild list items from document layers with vector eye row widgets."""
+        """Synchronize list items from document layers, updating in-place when stack structure is unchanged."""
         self._updating = True
-        self.layer_list.clear()
-
         layers = self.document.layers
-        for doc_idx in reversed(range(len(layers))):
-            layer = layers[doc_idx]
-            item = QListWidgetItem(self.layer_list)
-            item.setSizeHint(QSize(180, 32))
-            item.setData(Qt.UserRole, doc_idx)
+        expected_ids = [layers[idx].id for idx in reversed(range(len(layers)))]
+        current_ids = [
+            self.layer_list.item(row).data(Qt.UserRole + 1)
+            for row in range(self.layer_list.count())
+        ]
 
-            row_widget = LayerItemWidget(
-                doc_idx=doc_idx,
-                name=layer.name,
-                visible=layer.visible,
-                opacity=layer.opacity,
-                on_toggle_vis=self._on_toggle_visibility,
-                parent=self.layer_list,
-            )
-            self.layer_list.setItemWidget(item, row_widget)
+        if current_ids == expected_ids and self.layer_list.count() == len(layers):
+            for row, doc_idx in enumerate(reversed(range(len(layers)))):
+                layer = layers[doc_idx]
+                item = self.layer_list.item(row)
+                item.setData(Qt.UserRole, doc_idx)
+                widget = self.layer_list.itemWidget(item)
+                if isinstance(widget, LayerItemWidget):
+                    widget.update_row(doc_idx, layer.name, layer.visible, layer.opacity)
+        else:
+            self.layer_list.clear()
+            for doc_idx in reversed(range(len(layers))):
+                layer = layers[doc_idx]
+                item = QListWidgetItem(self.layer_list)
+                item.setSizeHint(QSize(180, 32))
+                item.setData(Qt.UserRole, doc_idx)
+                item.setData(Qt.UserRole + 1, layer.id)
+
+                row_widget = LayerItemWidget(
+                    doc_idx=doc_idx,
+                    name=layer.name,
+                    visible=layer.visible,
+                    opacity=layer.opacity,
+                    on_toggle_vis=self._on_toggle_visibility,
+                    parent=self.layer_list,
+                )
+                self.layer_list.setItemWidget(item, row_widget)
 
         # Select corresponding visual row for active layer index
         num_layers = len(layers)
@@ -230,7 +257,7 @@ class LayersDock(QDockWidget):
         # Update opacity slider
         active_layer = self.document.active_layer
         if active_layer:
-            pct = int(active_layer.opacity * 100)
+            pct = int(round(active_layer.opacity * 100))
             self.opacity_slider.blockSignals(True)
             self.opacity_slider.setValue(pct)
             self.opacity_slider.blockSignals(False)
@@ -256,7 +283,7 @@ class LayersDock(QDockWidget):
             self.layer_list.setCurrentRow(visual_row)
             active_layer = self.document.active_layer
             if active_layer:
-                pct = int(active_layer.opacity * 100)
+                pct = int(round(active_layer.opacity * 100))
                 self.opacity_slider.blockSignals(True)
                 self.opacity_slider.setValue(pct)
                 self.opacity_slider.blockSignals(False)

@@ -53,6 +53,20 @@ Changelog = "https://github.com/MRThugh/Parto/blob/main/CHANGELOG.md"
 [project.scripts]
 parto = "main:main"
 
+[tool.setuptools]
+include-package-data = true
+py-modules = ["main", "editor", "icons", "image"]
+
+[tool.setuptools.packages.find]
+include = ["parto*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+"parto" = [
+    "resources/locales/*/locale.json",
+    "resources/assets/*.svg",
+]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]

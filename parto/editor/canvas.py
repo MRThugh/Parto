@@ -40,6 +40,7 @@ class Canvas(QGraphicsView):
     """
     zoom_changed = Signal(float)
     pixel_inspected = Signal(int, int, int, int, int, int)  # x, y, r, g, b, a
+    selection_changed = Signal(object)
 
     ZOOM_MIN = 0.05
     ZOOM_MAX = 32.0
@@ -74,6 +75,7 @@ class Canvas(QGraphicsView):
         self._interaction_tool: Optional[BaseTool] = None
         self._zoom_factor: float = 1.0
         self._is_space_pressed: bool = False
+        self._selection_state: Optional[Any] = None
 
         # Connect document and theme
         self.document.document_changed.connect(self.update_composite_pixmap)
@@ -101,6 +103,39 @@ class Canvas(QGraphicsView):
     def _on_theme_changed(self, _: str):
         self._setup_checkerboard()
         self.viewport().update()
+
+    # Selection Operations (Architecture 2.0)
+    @property
+    def selection_state(self) -> Optional[Any]:
+        return self._selection_state
+
+    def set_selection(self, state: Optional[Any]) -> None:
+        self._selection_state = state
+        self.selection_changed.emit(state)
+        self.viewport().update()
+
+    def select_all(self) -> bool:
+        if not self.document.has_image:
+            return False
+        from ..commands.selection import SelectAllCommand
+        cmd = SelectAllCommand(target=self, before_state=self._selection_state)
+        return self.document.history.execute(cmd)
+
+    def deselect(self) -> bool:
+        if not self.document.has_image or self._selection_state is None:
+            return False
+        from ..commands.selection import DeselectCommand
+        cmd = DeselectCommand(target=self, before_state=self._selection_state)
+        return self.document.history.execute(cmd)
+
+    def invert_selection(self) -> bool:
+        if not self.document.has_image:
+            return False
+        from ..commands.selection import InvertSelectionCommand
+        next_state = None if self._selection_state == "all" else ("all" if self._selection_state is None else "inverted")
+        cmd = InvertSelectionCommand(target=self, before_state=self._selection_state)
+        cmd.after_state = next_state
+        return self.document.history.execute(cmd)
 
     @property
     def crop_mode(self) -> bool:
