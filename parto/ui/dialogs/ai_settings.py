@@ -1,10 +1,10 @@
 # parto/ui/dialogs/ai_settings.py
 """
-Parto Multi-Layer Intent System — AI & Agent Settings Dialog
-Configures Native vs Optional External AI mode, provider preset selection,
-Base URL / endpoint, model identifier, masked API key stored in isolated
-CredentialStore, timeout, agent permission toggles, and live non-blocking
-connection verification.
+Parto Multi-Layer Intent System — AI, Image Generation & Agent Settings Dialog
+Configures:
+  1. Intent Engine (Native Offline vs Optional External OpenAI-Compatible AI) & Permissions
+  2. Image Generation & Edit Provider (decoupled from Intent LLM, separate API keys)
+  3. Privacy & External Pixel Upload Consent Controls
 Author: Ali Kamrani (MRThugh)
 """
 
@@ -24,10 +24,16 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
+from ...intent.image_gen import (
+    create_image_provider_from_preferences,
+    get_image_gen_preset,
+    list_image_gen_presets,
+)
 from ...intent.models import AgentPermissions
 from ...intent.providers import (
     NativeIntentProvider,
@@ -35,13 +41,13 @@ from ...intent.providers import (
     get_provider_preset,
     list_supported_providers,
 )
-from ...intent.security import AIPreferences, CredentialStore
+from ...intent.security import AIPreferences, CredentialStore, ImageGenPreferences
 from ...localization import get_localization_manager, t
 from ...themes.manager import get_theme_manager
 
 
 class _ConnectionProbeThread(QThread):
-    """Background worker testing provider connectivity without blocking Qt UI."""
+    """Background worker testing Intent provider connectivity without blocking Qt UI."""
 
     probe_done = Signal(bool, str, str)
 
@@ -80,26 +86,64 @@ class _ConnectionProbeThread(QThread):
         self.probe_done.emit(ok, msg_en, msg_fa)
 
 
+class _ImageGenProbeThread(QThread):
+    """Background worker validating Image Generation Provider config without blocking UI."""
+
+    probe_done = Signal(bool, str, str)
+
+    def __init__(
+        self,
+        img_prefs: ImageGenPreferences,
+        credential_store: CredentialStore,
+        pending_key_input: str,
+        key_cleared: bool = False,
+        parent: Optional[QWidget] = None,
+    ):
+        super().__init__(parent)
+        self._img_prefs = img_prefs
+        self._cred_store = credential_store
+        self._pending_key_input = pending_key_input
+        self._key_cleared = key_cleared
+        self.cancel_event = threading.Event()
+
+    def run(self) -> None:
+        provider = create_image_provider_from_preferences(self._img_prefs, self._cred_store)
+        if hasattr(provider, "_api_key_override"):
+            if self._pending_key_input.strip():
+                provider._api_key_override = self._pending_key_input.strip()
+            elif self._key_cleared:
+                provider._api_key_override = ""
+        ok, msg_en, msg_fa = provider.test_connection(cancel_event=self.cancel_event)
+        self.probe_done.emit(ok, msg_en, msg_fa)
+
+
 class AISettingsDialog(QDialog):
-    """Modal configuration dialog for Intent mode, external AI provider, and agent permissions."""
+    """Modal configuration dialog for Intent mode, external AI, Image Gen provider, and permissions."""
 
     def __init__(
         self,
         preferences: AIPreferences,
         credential_store: CredentialStore,
         parent: Optional[QWidget] = None,
+        image_preferences: Optional[ImageGenPreferences] = None,
     ):
         super().__init__(parent)
         self._prefs = AIPreferences.from_dict(preferences.to_dict())
+        self._img_prefs = ImageGenPreferences.from_dict(
+            image_preferences.to_dict() if image_preferences is not None else {}
+        )
         self._cred_store = credential_store
         self._key_cleared = False
         self._key_visible = False
+        self._img_key_cleared = False
+        self._img_key_visible = False
         self._probe_thread: Optional[_ConnectionProbeThread] = None
+        self._img_probe_thread: Optional[_ImageGenProbeThread] = None
         self._loading = False
 
         self.setModal(True)
-        self.setMinimumSize(500, 560)
-        self.resize(540, 600)
+        self.setMinimumSize(540, 620)
+        self.resize(580, 660)
         self._init_ui()
         self._load_values()
         self.retranslate_ui()
@@ -107,59 +151,67 @@ class AISettingsDialog(QDialog):
 
     def _init_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(18, 18, 18, 18)
+        root.setContentsMargins(16, 16, 16, 16)
         root.setSpacing(12)
 
-        # --- Provider Section ---
-        self.provider_group = QGroupBox(self)
-        p_form = QFormLayout(self.provider_group)
-        p_form.setSpacing(10)
+        self.tabs = QTabWidget(self)
+        root.addWidget(self.tabs, 1)
 
-        self.cb_enable_ai = QCheckBox(self)
+        # === Tab 1: Intent Engine & Permissions ===
+        tab_intent = QWidget(self)
+        ti_lay = QVBoxLayout(tab_intent)
+        ti_lay.setContentsMargins(10, 10, 10, 10)
+        ti_lay.setSpacing(10)
+
+        self.provider_group = QGroupBox(tab_intent)
+        p_form = QFormLayout(self.provider_group)
+        p_form.setSpacing(8)
+
+        self.cb_enable_ai = QCheckBox(tab_intent)
         self.cb_enable_ai.toggled.connect(self._update_field_states)
         p_form.addRow("", self.cb_enable_ai)
 
-        self.lbl_mode = QLabel(self)
-        self.combo_mode = QComboBox(self)
+        self.lbl_mode = QLabel(tab_intent)
+        self.combo_mode = QComboBox(tab_intent)
         self.combo_mode.addItem("", "native")
         self.combo_mode.addItem("", "ai")
         self.combo_mode.currentIndexChanged.connect(self._update_field_states)
         p_form.addRow(self.lbl_mode, self.combo_mode)
 
-        self.lbl_provider = QLabel(self)
-        self.combo_provider = QComboBox(self)
+        self.lbl_provider = QLabel(tab_intent)
+        self.combo_provider = QComboBox(tab_intent)
         for preset in list_supported_providers():
             self.combo_provider.addItem(preset.display_name_en, preset.provider_type)
         self.combo_provider.currentIndexChanged.connect(self._on_provider_changed)
         p_form.addRow(self.lbl_provider, self.combo_provider)
 
-        self.lbl_endpoint = QLabel(self)
-        self.edit_endpoint = QLineEdit(self)
+        self.lbl_endpoint = QLabel(tab_intent)
+        self.edit_endpoint = QLineEdit(tab_intent)
         self.edit_endpoint.setPlaceholderText("https://api.openai.com/v1")
         p_form.addRow(self.lbl_endpoint, self.edit_endpoint)
 
-        self.lbl_model = QLabel(self)
-        self.edit_model = QLineEdit(self)
+        self.lbl_model = QLabel(tab_intent)
+        self.edit_model = QLineEdit(tab_intent)
         self.edit_model.setPlaceholderText("gpt-4o-mini")
         p_form.addRow(self.lbl_model, self.edit_model)
 
-        self.lbl_api_key = QLabel(self)
+        self.lbl_api_key = QLabel(tab_intent)
         key_row = QHBoxLayout()
         key_row.setSpacing(6)
-        self.edit_api_key = QLineEdit(self)
+        self.edit_api_key = QLineEdit(tab_intent)
         self.edit_api_key.setEchoMode(QLineEdit.Password)
         self.edit_api_key.textChanged.connect(self._on_api_key_typed)
-        self.btn_toggle_key = QPushButton(self)
+        self.btn_toggle_key = QPushButton(tab_intent)
         self.btn_toggle_key.clicked.connect(self._on_toggle_key_visibility)
-        self.btn_clear_key = QPushButton(self)
+        self.btn_clear_key = QPushButton(tab_intent)
         self.btn_clear_key.clicked.connect(self._on_clear_key)
         key_row.addWidget(self.edit_api_key, 1)
         key_row.addWidget(self.btn_toggle_key)
         key_row.addWidget(self.btn_clear_key)
         p_form.addRow(self.lbl_api_key, key_row)
 
-        self.lbl_timeout = QLabel(self)
-        self.spin_timeout = QDoubleSpinBox(self)
+        self.lbl_timeout = QLabel(tab_intent)
+        self.spin_timeout = QDoubleSpinBox(tab_intent)
         self.spin_timeout.setRange(2.0, 120.0)
         self.spin_timeout.setSingleStep(1.0)
         self.spin_timeout.setDecimals(0)
@@ -167,28 +219,30 @@ class AISettingsDialog(QDialog):
         p_form.addRow(self.lbl_timeout, self.spin_timeout)
 
         test_row = QHBoxLayout()
-        self.btn_test = QPushButton(self)
+        self.btn_test = QPushButton(tab_intent)
         self.btn_test.clicked.connect(self._on_test_connection)
-        self.lbl_test_status = QLabel(self)
+        self.lbl_test_status = QLabel(tab_intent)
         self.lbl_test_status.setWordWrap(True)
         test_row.addWidget(self.btn_test)
         test_row.addWidget(self.lbl_test_status, 1)
         p_form.addRow("", test_row)
 
-        root.addWidget(self.provider_group)
+        ti_lay.addWidget(self.provider_group)
 
-        # --- Agent Permissions Section ---
-        self.perms_group = QGroupBox(self)
+        self.perms_group = QGroupBox(tab_intent)
         perms_lay = QVBoxLayout(self.perms_group)
-        perms_lay.setSpacing(6)
+        perms_lay.setSpacing(5)
 
-        self.cb_perm_layers = QCheckBox(self)
-        self.cb_perm_transforms = QCheckBox(self)
-        self.cb_perm_filters = QCheckBox(self)
-        self.cb_perm_adjust = QCheckBox(self)
-        self.cb_perm_brush = QCheckBox(self)
-        self.cb_perm_destructive = QCheckBox(self)
-        self.cb_perm_confirm = QCheckBox(self)
+        self.cb_perm_layers = QCheckBox(tab_intent)
+        self.cb_perm_transforms = QCheckBox(tab_intent)
+        self.cb_perm_filters = QCheckBox(tab_intent)
+        self.cb_perm_adjust = QCheckBox(tab_intent)
+        self.cb_perm_brush = QCheckBox(tab_intent)
+        self.cb_perm_destructive = QCheckBox(tab_intent)
+        self.cb_perm_confirm = QCheckBox(tab_intent)
+        self.cb_perm_image_gen = QCheckBox(tab_intent)
+        self.cb_perm_image_upload = QCheckBox(tab_intent)
+        self.cb_perm_upload_consent = QCheckBox(tab_intent)
 
         for cb in (
             self.cb_perm_layers,
@@ -198,16 +252,101 @@ class AISettingsDialog(QDialog):
             self.cb_perm_brush,
             self.cb_perm_destructive,
             self.cb_perm_confirm,
+            self.cb_perm_image_gen,
+            self.cb_perm_image_upload,
+            self.cb_perm_upload_consent,
         ):
             perms_lay.addWidget(cb)
 
-        root.addWidget(self.perms_group)
+        ti_lay.addWidget(self.perms_group)
+        ti_lay.addStretch(1)
+        self.tabs.addTab(tab_intent, "")
 
+        # === Tab 2: Image Generation & Edit Provider ===
+        tab_img = QWidget(self)
+        ig_lay = QVBoxLayout(tab_img)
+        ig_lay.setContentsMargins(10, 10, 10, 10)
+        ig_lay.setSpacing(10)
+
+        self.img_group = QGroupBox(tab_img)
+        ig_form = QFormLayout(self.img_group)
+        ig_form.setSpacing(8)
+
+        self.cb_enable_img_gen = QCheckBox(tab_img)
+        self.cb_enable_img_gen.toggled.connect(self._update_img_field_states)
+        ig_form.addRow("", self.cb_enable_img_gen)
+
+        self.lbl_img_provider = QLabel(tab_img)
+        self.combo_img_provider = QComboBox(tab_img)
+        for preset in list_image_gen_presets():
+            self.combo_img_provider.addItem(preset.display_name_en, preset.provider_type)
+        self.combo_img_provider.currentIndexChanged.connect(self._on_img_provider_changed)
+        ig_form.addRow(self.lbl_img_provider, self.combo_img_provider)
+
+        self.lbl_img_endpoint = QLabel(tab_img)
+        self.edit_img_endpoint = QLineEdit(tab_img)
+        ig_form.addRow(self.lbl_img_endpoint, self.edit_img_endpoint)
+
+        self.lbl_img_model = QLabel(tab_img)
+        self.edit_img_model = QLineEdit(tab_img)
+        ig_form.addRow(self.lbl_img_model, self.edit_img_model)
+
+        self.lbl_img_api_key = QLabel(tab_img)
+        ig_key_row = QHBoxLayout()
+        ig_key_row.setSpacing(6)
+        self.edit_img_api_key = QLineEdit(tab_img)
+        self.edit_img_api_key.setEchoMode(QLineEdit.Password)
+        self.edit_img_api_key.textChanged.connect(self._on_img_key_typed)
+        self.btn_toggle_img_key = QPushButton(tab_img)
+        self.btn_toggle_img_key.clicked.connect(self._on_toggle_img_key_visibility)
+        self.btn_clear_img_key = QPushButton(tab_img)
+        self.btn_clear_img_key.clicked.connect(self._on_clear_img_key)
+        ig_key_row.addWidget(self.edit_img_api_key, 1)
+        ig_key_row.addWidget(self.btn_toggle_img_key)
+        ig_key_row.addWidget(self.btn_clear_img_key)
+        ig_form.addRow(self.lbl_img_api_key, ig_key_row)
+
+        self.lbl_img_aspect = QLabel(tab_img)
+        self.combo_img_aspect = QComboBox(tab_img)
+        for ar in ("1:1", "16:9", "9:16", "4:3", "3:2", "2:3"):
+            self.combo_img_aspect.addItem(ar, ar)
+        ig_form.addRow(self.lbl_img_aspect, self.combo_img_aspect)
+
+        self.lbl_img_style = QLabel(tab_img)
+        self.combo_img_style = QComboBox(tab_img)
+        for st in ("natural", "cinematic", "photorealistic", "illustration", "anime", "oil_painting", "cyberpunk", "scifi", "minimalist", "3d_render"):
+            self.combo_img_style.addItem(st, st)
+        ig_form.addRow(self.lbl_img_style, self.combo_img_style)
+
+        self.lbl_img_timeout = QLabel(tab_img)
+        self.spin_img_timeout = QDoubleSpinBox(tab_img)
+        self.spin_img_timeout.setRange(5.0, 300.0)
+        self.spin_img_timeout.setSingleStep(5.0)
+        self.spin_img_timeout.setDecimals(0)
+        self.spin_img_timeout.setSuffix(" s")
+        ig_form.addRow(self.lbl_img_timeout, self.spin_img_timeout)
+
+        ig_test_row = QHBoxLayout()
+        self.btn_test_img = QPushButton(tab_img)
+        self.btn_test_img.clicked.connect(self._on_test_img_connection)
+        self.lbl_img_test_status = QLabel(tab_img)
+        self.lbl_img_test_status.setWordWrap(True)
+        ig_test_row.addWidget(self.btn_test_img)
+        ig_test_row.addWidget(self.lbl_img_test_status, 1)
+        ig_form.addRow("", ig_test_row)
+
+        ig_lay.addWidget(self.img_group)
+        self.lbl_img_note = QLabel(tab_img)
+        self.lbl_img_note.setWordWrap(True)
+        ig_lay.addWidget(self.lbl_img_note)
+        ig_lay.addStretch(1)
+        self.tabs.addTab(tab_img, "")
+
+        # Privacy Note & Footer Buttons
         self.lbl_privacy = QLabel(self)
         self.lbl_privacy.setWordWrap(True)
         root.addWidget(self.lbl_privacy)
 
-        # Buttons
         btn_row = QHBoxLayout()
         btn_row.addStretch(1)
         self.btn_cancel = QPushButton(self)
@@ -224,17 +363,14 @@ class AISettingsDialog(QDialog):
         pal = get_theme_manager().get_palette()
         sec = pal.get("text_secondary", "#a1a1aa")
         self.lbl_privacy.setStyleSheet(f"color: {sec}; font-size: 11px;")
+        self.lbl_img_note.setStyleSheet(f"color: {sec}; font-size: 11px;")
 
     def _load_values(self) -> None:
         self._loading = True
         try:
             self.cb_enable_ai.setChecked(self._prefs.ai_enabled)
-            mode_idx = self.combo_mode.findData(self._prefs.mode)
-            self.combo_mode.setCurrentIndex(max(0, mode_idx))
-
-            prov_idx = self.combo_provider.findData(self._prefs.provider_type)
-            self.combo_provider.setCurrentIndex(max(0, prov_idx))
-
+            self.combo_mode.setCurrentIndex(max(0, self.combo_mode.findData(self._prefs.mode)))
+            self.combo_provider.setCurrentIndex(max(0, self.combo_provider.findData(self._prefs.provider_type)))
             self.edit_endpoint.setText(self._prefs.endpoint_url)
             self.edit_model.setText(self._prefs.model)
             self.spin_timeout.setValue(self._prefs.timeout_seconds)
@@ -247,14 +383,30 @@ class AISettingsDialog(QDialog):
             self.cb_perm_brush.setChecked(perms.allow_brush_ops)
             self.cb_perm_destructive.setChecked(perms.allow_destructive)
             self.cb_perm_confirm.setChecked(perms.require_confirmation_for_destructive)
+            self.cb_perm_image_gen.setChecked(perms.allow_image_generation)
+            self.cb_perm_image_upload.setChecked(perms.allow_external_image_upload)
+            self.cb_perm_upload_consent.setChecked(perms.require_pixel_upload_confirmation)
+
+            self.cb_enable_img_gen.setChecked(self._img_prefs.enabled)
+            self.combo_img_provider.setCurrentIndex(max(0, self.combo_img_provider.findData(self._img_prefs.provider_type)))
+            self.edit_img_endpoint.setText(self._img_prefs.endpoint_url)
+            self.edit_img_model.setText(self._img_prefs.model)
+            self.combo_img_aspect.setCurrentIndex(max(0, self.combo_img_aspect.findData(self._img_prefs.default_aspect_ratio)))
+            self.combo_img_style.setCurrentIndex(max(0, self.combo_img_style.findData(self._img_prefs.default_style)))
+            self.spin_img_timeout.setValue(self._img_prefs.timeout_seconds)
         finally:
             self._loading = False
 
         self._refresh_key_placeholder()
+        self._refresh_img_key_placeholder()
         self._update_field_states()
+        self._update_img_field_states()
 
     def _current_provider_type(self) -> str:
         return str(self.combo_provider.currentData() or "openai_compatible")
+
+    def _current_img_provider_type(self) -> str:
+        return str(self.combo_img_provider.currentData() or "openai_images")
 
     def _on_provider_changed(self) -> None:
         if self._loading:
@@ -266,31 +418,57 @@ class AISettingsDialog(QDialog):
             "",
         }
         known_defaults_model = {p.default_model for p in list_supported_providers()} | {""}
-
         if self.edit_endpoint.text().strip() in known_defaults_ep:
             self.edit_endpoint.setText(preset.default_endpoint)
         if self.edit_model.text().strip() in known_defaults_model:
             self.edit_model.setText(preset.default_model)
-
         self.edit_endpoint.setPlaceholderText(preset.default_endpoint)
         self.edit_model.setPlaceholderText(preset.default_model)
         self._key_cleared = False
         self._refresh_key_placeholder()
 
+    def _on_img_provider_changed(self) -> None:
+        if self._loading:
+            return
+        pt = self._current_img_provider_type()
+        preset = get_image_gen_preset(pt)
+        known_eps = {p.default_endpoint for p in list_image_gen_presets()} | {""}
+        known_models = {p.default_model for p in list_image_gen_presets()} | {""}
+        if self.edit_img_endpoint.text().strip() in known_eps:
+            self.edit_img_endpoint.setText(preset.default_endpoint)
+        if self.edit_img_model.text().strip() in known_models:
+            self.edit_img_model.setText(preset.default_model)
+        self.edit_img_endpoint.setPlaceholderText(preset.default_endpoint)
+        self.edit_img_model.setPlaceholderText(preset.default_model)
+        self._img_key_cleared = False
+        self._refresh_img_key_placeholder()
+        self._update_img_field_states()
+
     def _on_api_key_typed(self, text: str) -> None:
         if text.strip():
             self._key_cleared = False
+
+    def _on_img_key_typed(self, text: str) -> None:
+        if text.strip():
+            self._img_key_cleared = False
 
     def _on_toggle_key_visibility(self) -> None:
         self._key_visible = not self._key_visible
         self.edit_api_key.setEchoMode(QLineEdit.Normal if self._key_visible else QLineEdit.Password)
         self._update_toggle_key_label()
 
+    def _on_toggle_img_key_visibility(self) -> None:
+        self._img_key_visible = not self._img_key_visible
+        self.edit_img_api_key.setEchoMode(QLineEdit.Normal if self._img_key_visible else QLineEdit.Password)
+        self._update_toggle_key_label()
+
     def _update_toggle_key_label(self) -> None:
-        if self._key_visible:
-            self.btn_toggle_key.setText(t("dialog.ai_settings.hide_key", default="Hide"))
-        else:
-            self.btn_toggle_key.setText(t("dialog.ai_settings.show_key", default="Show"))
+        self.btn_toggle_key.setText(
+            t("dialog.ai_settings.hide_key", default="Hide") if self._key_visible else t("dialog.ai_settings.show_key", default="Show")
+        )
+        self.btn_toggle_img_key.setText(
+            t("dialog.ai_settings.hide_key", default="Hide") if self._img_key_visible else t("dialog.ai_settings.show_key", default="Show")
+        )
 
     def _refresh_key_placeholder(self) -> None:
         pt = self._current_provider_type()
@@ -302,6 +480,16 @@ class AISettingsDialog(QDialog):
             self.edit_api_key.setPlaceholderText(masked)
         else:
             self.edit_api_key.setPlaceholderText(
+                t("dialog.ai_settings.api_key_placeholder", default="Enter API key (stored securely)")
+            )
+
+    def _refresh_img_key_placeholder(self) -> None:
+        pt = self._current_img_provider_type()
+        masked = self._cred_store.get_masked_image_api_key(pt) if hasattr(self._cred_store, "get_masked_image_api_key") else ""
+        if masked and not self._img_key_cleared:
+            self.edit_img_api_key.setPlaceholderText(masked)
+        else:
+            self.edit_img_api_key.setPlaceholderText(
                 t("dialog.ai_settings.api_key_placeholder", default="Enter API key (stored securely)")
             )
 
@@ -317,10 +505,30 @@ class AISettingsDialog(QDialog):
         self.btn_clear_key.setEnabled(is_ai)
         self.spin_timeout.setEnabled(is_ai)
 
+    def _update_img_field_states(self) -> None:
+        en = self.cb_enable_img_gen.isChecked()
+        pt = self._current_img_provider_type()
+        active = en and pt != "none"
+        preset = get_image_gen_preset(pt)
+        self.combo_img_provider.setEnabled(en)
+        self.edit_img_endpoint.setEnabled(active)
+        self.edit_img_model.setEnabled(active)
+        self.edit_img_api_key.setEnabled(active and preset.requires_api_key)
+        self.btn_toggle_img_key.setEnabled(active and preset.requires_api_key)
+        self.btn_clear_img_key.setEnabled(active and preset.requires_api_key)
+        self.combo_img_aspect.setEnabled(active)
+        self.combo_img_style.setEnabled(active)
+        self.spin_img_timeout.setEnabled(active)
+
     def _on_clear_key(self) -> None:
         self._key_cleared = True
         self.edit_api_key.clear()
         self._refresh_key_placeholder()
+
+    def _on_clear_img_key(self) -> None:
+        self._img_key_cleared = True
+        self.edit_img_api_key.clear()
+        self._refresh_img_key_placeholder()
 
     def _collect_preferences(self) -> AIPreferences:
         ai_enabled = self.cb_enable_ai.isChecked()
@@ -335,6 +543,9 @@ class AISettingsDialog(QDialog):
             allow_destructive=self.cb_perm_destructive.isChecked(),
             require_confirmation_for_destructive=self.cb_perm_confirm.isChecked(),
             allow_document_reset=True,
+            allow_image_generation=self.cb_perm_image_gen.isChecked(),
+            allow_external_image_upload=self.cb_perm_image_upload.isChecked(),
+            require_pixel_upload_confirmation=self.cb_perm_upload_consent.isChecked(),
         )
         return AIPreferences(
             ai_enabled=ai_enabled,
@@ -344,6 +555,18 @@ class AISettingsDialog(QDialog):
             model=self.edit_model.text().strip(),
             timeout_seconds=float(self.spin_timeout.value()),
             permissions=perms,
+        )
+
+    def _collect_image_preferences(self) -> ImageGenPreferences:
+        return ImageGenPreferences(
+            enabled=self.cb_enable_img_gen.isChecked(),
+            provider_type=self._current_img_provider_type(),
+            endpoint_url=self.edit_img_endpoint.text().strip(),
+            model=self.edit_img_model.text().strip(),
+            default_aspect_ratio=str(self.combo_img_aspect.currentData() or "1:1"),
+            default_style=str(self.combo_img_style.currentData() or "natural"),
+            timeout_seconds=float(self.spin_img_timeout.value()),
+            require_upload_consent=self.cb_perm_upload_consent.isChecked(),
         )
 
     def _validate_before_save(self, prefs: AIPreferences) -> Optional[str]:
@@ -356,10 +579,7 @@ class AISettingsDialog(QDialog):
             return err_fa if is_fa else err_en
 
         if not prefs.model:
-            return t(
-                "dialog.ai_settings.err_missing_model",
-                default="Enter a model identifier before saving External AI mode.",
-            )
+            return t("dialog.ai_settings.err_missing_model", default="Enter a model identifier before saving External AI mode.")
 
         preset = get_provider_preset(prefs.provider_type)
         if preset.requires_api_key:
@@ -371,10 +591,7 @@ class AISettingsDialog(QDialog):
                 else:
                     has_existing = self._cred_store.has_api_key()
             if not entered and not has_existing:
-                return t(
-                    "dialog.ai_settings.err_missing_key",
-                    default="Enter an API key for the selected provider before saving.",
-                )
+                return t("dialog.ai_settings.err_missing_key", default="Enter an API key for the selected provider before saving.")
         return None
 
     def _on_save_clicked(self) -> None:
@@ -393,6 +610,11 @@ class AISettingsDialog(QDialog):
         entered = self.edit_api_key.text().strip() or None
         return self._collect_preferences(), entered, self._key_cleared
 
+    def get_image_gen_result(self) -> tuple[ImageGenPreferences, Optional[str], bool]:
+        """Return (new_image_prefs, new_image_api_key_or_none, key_cleared)."""
+        entered = self.edit_img_api_key.text().strip() or None
+        return self._collect_image_preferences(), entered, self._img_key_cleared
+
     def _on_test_connection(self) -> None:
         if self._probe_thread is not None and self._probe_thread.isRunning():
             return
@@ -402,7 +624,6 @@ class AISettingsDialog(QDialog):
         self.lbl_test_status.setText(t("dialog.ai_settings.testing", default="Testing connection..."))
 
         prefs = self._collect_preferences()
-        # Allow testing external endpoint cleanly whenever External AI mode is selected in the combo
         if self.cb_enable_ai.isChecked() and self.combo_mode.currentData() == "ai":
             prefs.mode = "ai"
         self._probe_thread = _ConnectionProbeThread(
@@ -424,10 +645,41 @@ class AISettingsDialog(QDialog):
         self.lbl_test_status.setStyleSheet(f"color: {color}; font-weight: 500;")
         self.lbl_test_status.setText(msg)
 
+    def _on_test_img_connection(self) -> None:
+        if self._img_probe_thread is not None and self._img_probe_thread.isRunning():
+            return
+        self.btn_test_img.setEnabled(False)
+        pal = get_theme_manager().get_palette()
+        self.lbl_img_test_status.setStyleSheet(f"color: {pal.get('text_secondary', '#a1a1aa')};")
+        self.lbl_img_test_status.setText(t("dialog.ai_settings.testing", default="Testing connection..."))
+
+        img_prefs = self._collect_image_preferences()
+        self._img_probe_thread = _ImageGenProbeThread(
+            img_prefs=img_prefs,
+            credential_store=self._cred_store,
+            pending_key_input=self.edit_img_api_key.text(),
+            key_cleared=self._img_key_cleared,
+            parent=self,
+        )
+        self._img_probe_thread.probe_done.connect(self._on_img_probe_done)
+        self._img_probe_thread.start()
+
+    def _on_img_probe_done(self, ok: bool, msg_en: str, msg_fa: str) -> None:
+        self.btn_test_img.setEnabled(True)
+        is_fa = get_localization_manager().current_locale.startswith("fa")
+        msg = msg_fa if is_fa else msg_en
+        pal = get_theme_manager().get_palette()
+        color = "#16a34a" if ok else pal.get("danger", "#ef4444")
+        self.lbl_img_test_status.setStyleSheet(f"color: {color}; font-weight: 500;")
+        self.lbl_img_test_status.setText(msg)
+
     def retranslate_ui(self) -> None:
         lm = get_localization_manager()
         self.setLayoutDirection(Qt.RightToLeft if lm.is_rtl else Qt.LeftToRight)
         self.setWindowTitle(t("dialog.ai_settings.title", default="Intent & AI Settings"))
+        self.tabs.setTabText(0, t("dialog.ai_settings.tab_intent", default="Intent & Permissions"))
+        self.tabs.setTabText(1, t("dialog.ai_settings.tab_image_gen", default="Image Generation"))
+
         self.provider_group.setTitle(t("dialog.ai_settings.provider_group", default="Intent Engine & Provider"))
         self.cb_enable_ai.setText(t("dialog.ai_settings.enable_ai", default="Enable External AI Provider"))
         self.lbl_mode.setText(t("dialog.ai_settings.mode", default="Processing Mode:"))
@@ -454,6 +706,32 @@ class AISettingsDialog(QDialog):
         self.cb_perm_brush.setText(t("dialog.ai_settings.perm_brush", default="Allow brush configuration"))
         self.cb_perm_destructive.setText(t("dialog.ai_settings.perm_destructive", default="Allow destructive actions (delete/merge/crop)"))
         self.cb_perm_confirm.setText(t("dialog.ai_settings.perm_confirm_destructive", default="Require explicit confirmation before destructive actions"))
+        self.cb_perm_image_gen.setText(t("dialog.ai_settings.perm_image_gen", default="Allow image generation & AI edit previews"))
+        self.cb_perm_image_upload.setText(t("dialog.ai_settings.perm_image_upload", default="Allow uploading document snapshots to external image providers"))
+        self.cb_perm_upload_consent.setText(t("dialog.ai_settings.perm_upload_consent", default="Ask explicit confirmation before uploading canvas pixels externally"))
+
+        # Image Generation tab translations
+        self.img_group.setTitle(t("dialog.ai_settings.img_provider_group", default="Image Generation & Edit Service"))
+        self.cb_enable_img_gen.setText(t("dialog.ai_settings.enable_img_gen", default="Enable Image Generation / Edit Provider"))
+        self.lbl_img_provider.setText(t("dialog.ai_settings.provider", default="Provider:"))
+        for idx, preset in enumerate(list_image_gen_presets()):
+            if idx < self.combo_img_provider.count():
+                self.combo_img_provider.setItemText(idx, preset.display_name_fa if lm.is_rtl else preset.display_name_en)
+        self.lbl_img_endpoint.setText(t("dialog.ai_settings.endpoint", default="Endpoint URL:"))
+        self.lbl_img_model.setText(t("dialog.ai_settings.model", default="Model:"))
+        self.lbl_img_api_key.setText(t("dialog.ai_settings.api_key", default="API Key:"))
+        self.btn_clear_img_key.setText(t("dialog.ai_settings.clear_key", default="Clear"))
+        self.lbl_img_aspect.setText(t("dialog.ai_settings.default_aspect", default="Default Aspect Ratio:"))
+        self.lbl_img_style.setText(t("dialog.ai_settings.default_style", default="Default Style:"))
+        self.lbl_img_timeout.setText(t("dialog.ai_settings.timeout", default="Timeout:"))
+        self.btn_test_img.setText(t("dialog.ai_settings.test_connection", default="Test Connection"))
+        self.lbl_img_note.setText(
+            t(
+                "dialog.ai_settings.img_isolation_note",
+                default="Image Generation credentials are stored separately from Intent Assistant keys. Generated results always appear as a non-destructive preview first.",
+            )
+        )
+
         self.lbl_privacy.setText(
             t(
                 "dialog.ai_settings.privacy_note",
@@ -463,9 +741,13 @@ class AISettingsDialog(QDialog):
         self.btn_cancel.setText(t("dialog.common.cancel", default="Cancel"))
         self.btn_save.setText(t("dialog.common.save", default="Save"))
         self._refresh_key_placeholder()
+        self._refresh_img_key_placeholder()
 
     def closeEvent(self, event) -> None:
         if self._probe_thread is not None and self._probe_thread.isRunning():
             self._probe_thread.cancel_event.set()
             self._probe_thread.wait(500)
+        if self._img_probe_thread is not None and self._img_probe_thread.isRunning():
+            self._img_probe_thread.cancel_event.set()
+            self._img_probe_thread.wait(500)
         super().closeEvent(event)

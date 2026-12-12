@@ -5,6 +5,7 @@
   "private": true,
   "scripts": {
     "dev": "python3 server.py",
+    "start": "python3 server.py",
     "build": "python3 -m compileall -q .",
     "lint": "python3 -m compileall -q .",
     "test": "QT_QPA_PLATFORM=offscreen pytest"

@@ -2,11 +2,13 @@
 """
 Parto Multi-Layer Intent System — Layer 7: Permission, Precondition & Safety Validation
 Enforces capability schema types/bounds, document/layer preconditions, destructive
-operation confirmation policies, and user-configured AgentPermissions.
+operation confirmation policies, prompt-injection guards, DAG plan integrity,
+external image upload consent disclosures, and user-configured AgentPermissions.
 Author: Ali Kamrani (MRThugh)
 """
 
 from __future__ import annotations
+import os
 import re
 from typing import Any, List, Optional
 
@@ -17,7 +19,9 @@ from .models import (
     ExecutionPlan,
     ValidationResult,
 )
+from .planner import MAX_PLAN_STEPS, ActionPlanner
 from .registry import CapabilityRegistry, get_capability_registry
+from .security import PromptSecurityGuard
 
 _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$")
 
@@ -34,6 +38,8 @@ class PermissionValidator:
         document: Any,
         canvas: Optional[Any] = None,
         permissions: Optional[AgentPermissions] = None,
+        image_provider_is_local: bool = False,
+        upload_consent_granted: bool = False,
     ) -> ValidationResult:
         perms = permissions or AgentPermissions()
         errors_en: List[str] = []
@@ -41,12 +47,29 @@ class PermissionValidator:
         requires_conf = False
         conf_en: List[str] = []
         conf_fa: List[str] = []
+        requires_upload_consent = False
+        upload_disc_en = ""
+        upload_disc_fa = ""
 
         if not plan.steps:
             return ValidationResult(
                 valid=False,
                 errors_en=["No actionable steps in plan."],
                 errors_fa=["هیچ عملیات قابل اجرایی در طرح وجود ندارد."],
+            )
+
+        if len(plan.steps) > MAX_PLAN_STEPS:
+            return ValidationResult(
+                valid=False,
+                errors_en=[f"Execution plan exceeds safety cap of {MAX_PLAN_STEPS} steps."],
+                errors_fa=[f"تعداد مراحل برنامه اجرا از سقف مجاز ({MAX_PLAN_STEPS}) بیشتر است."],
+            )
+
+        if ActionPlanner.has_cycle(plan.steps):
+            return ValidationResult(
+                valid=False,
+                errors_en=["Execution plan dependency graph contains a cycle or invalid dependency."],
+                errors_fa=["ساختار وابستگی مراحل برنامه نامعتبر یا دارای چرخه است."],
             )
 
         # Virtual document state across sequential steps in a multi-step plan
@@ -78,6 +101,22 @@ class PermissionValidator:
                 errors_fa.append(f"عملیات حساس «{cap.title_fa}» توسط تنظیمات کاربر غیرفعال شده است.")
                 continue
 
+            if "allow_external_image_upload" in cap.permission_requirements and not image_provider_is_local:
+                if not perms.allow_external_image_upload:
+                    errors_en.append("External image upload is disabled by user privacy policy.")
+                    errors_fa.append("ارسال تصویر به سرویس بیرونی در تنظیمات حریم خصوصی غیرفعال است.")
+                    continue
+                if perms.require_pixel_upload_confirmation and not upload_consent_granted:
+                    requires_upload_consent = True
+                    upload_disc_en = (
+                        "This image edit sends your current canvas image to the configured external Image Provider. "
+                        "Confirm to upload and preview the edited result."
+                    )
+                    upload_disc_fa = (
+                        "این عملیات برای ویرایش هوشمند، تصویر بوم فعلی را به سرویس تولید تصویر پیکربندی‌شده ارسال می‌کند. "
+                        "آیا ارسال تصویر و دریافت پیش‌نمایش را تأیید می‌کنید؟"
+                    )
+
             # 2. Document & canvas preconditions
             if cap.requires_document and not v_has_doc:
                 errors_en.append(f"'{cap.title_en}' requires an open document image.")
@@ -94,8 +133,15 @@ class PermissionValidator:
                 errors_fa.append(f"عملیات «{cap.title_fa}» نیازمند پنجره بوم فعال است.")
                 continue
 
-            # 3. Parameter schema validation
+            # 3. Parameter schema + prompt security validation
             self._validate_params(cap, step.params, errors_en, errors_fa)
+            for pkey in ("prompt", "negative_prompt", "new_name", "layer_name"):
+                pval = step.params.get(pkey)
+                if isinstance(pval, str):
+                    inj = PromptSecurityGuard.detect_injection(pval)
+                    if inj:
+                        errors_en.append(f"Unsafe input rejected in '{pkey}'.")
+                        errors_fa.append(f"ورودی ناامن در فیلد «{pkey}» مسدود شد.")
 
             # 4. Capability-specific domain constraints
             cid = cap.capability_id
@@ -171,6 +217,13 @@ class PermissionValidator:
                 errors_en.append("Nothing to redo.")
                 errors_fa.append("عملیاتی برای انجام دوباره وجود ندارد.")
 
+            elif cid == "cap.image.generate":
+                ref_path = step.params.get("reference_image_path")
+                if ref_path:
+                    if not isinstance(ref_path, str) or not os.path.isfile(ref_path):
+                        errors_en.append("Reference image file does not exist.")
+                        errors_fa.append("فایل تصویر مرجع یافت نشد.")
+
             # 5. Confirmation gate
             if (cap.requires_confirmation or cap.is_destructive) and perms.require_confirmation_for_destructive:
                 requires_conf = True
@@ -225,16 +278,19 @@ class PermissionValidator:
                 if x2 > x1 and y2 > y1:
                     v_w, v_h = x2 - x1, y2 - y1
                 v_can_undo = True
-            elif cid not in ("cap.document.info", "cap.view.zoom", "cap.brush.configure", "cap.history.undo", "cap.history.redo"):
+            elif cid not in ("cap.document.info", "cap.view.zoom", "cap.brush.configure", "cap.history.undo", "cap.history.redo", "cap.image.generate", "cap.image.edit", "cap.image.inpaint"):
                 v_can_undo = True
 
         return ValidationResult(
             valid=len(errors_en) == 0,
             errors_en=errors_en,
             errors_fa=errors_fa,
-            requires_confirmation=requires_conf,
+            requires_confirmation=(requires_conf or requires_upload_consent),
             confirmation_reasons_en=conf_en,
             confirmation_reasons_fa=conf_fa,
+            requires_upload_consent=requires_upload_consent,
+            upload_disclosure_en=upload_disc_en,
+            upload_disclosure_fa=upload_disc_fa,
         )
 
     @staticmethod

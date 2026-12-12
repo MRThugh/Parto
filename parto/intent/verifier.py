@@ -1,20 +1,26 @@
 # parto/intent/verifier.py
 """
-Parto Multi-Layer Intent System — Layer 9: Result Verification & Bilingual Response Formatter
+Parto Multi-Layer Intent System — Layer 9: Result Verification & Observability Reporting
 Captures pre/post execution snapshots, verifies real document/canvas mutations,
-and builds concise honest EN/FA outcomes. Never claims success unless verified.
+distinguishes 6 verification states (VERIFIED_SUCCESS, NO_EFFECT_OBSERVED,
+PARTIAL_EXECUTION, CANCELLED, FAILED_ERROR, UNVERIFIABLE), surfaces non-destructive
+ImagePreviewArtifact decisions, and constructs sanitized PlanExecutionReport logs.
 Author: Ali Kamrani (MRThugh)
 """
 
 from __future__ import annotations
 from dataclasses import dataclass
-from typing import Any, List, Optional
+from typing import Any, Dict, List, Optional
 
 from .models import (
     ExecutionOutcome,
     ExecutionPlan,
+    ImagePreviewArtifact,
     IntentStatus,
+    PlanExecutionReport,
+    PlanExecutionStatus,
     StepExecutionResult,
+    VerificationStatus,
 )
 
 
@@ -32,7 +38,7 @@ class StateSnapshot:
 
 
 class ResultVerifier:
-    """Layer 9 processor: inspects actual domain mutations and formats responses."""
+    """Layer 9 processor: inspects actual domain mutations and formats reports."""
 
     @staticmethod
     def capture_state(document: Any, canvas: Optional[Any] = None) -> StateSnapshot:
@@ -62,24 +68,94 @@ class ResultVerifier:
         error_en: Optional[str],
         error_fa: Optional[str],
         document: Any,
+        requested_intent: str = "",
     ) -> ExecutionOutcome:
         history = getattr(document, "history", None) if document is not None else None
         can_undo = bool(getattr(history, "can_undo", False)) if history else False
 
-        if rolled_back or error_en or not step_results or not all(r.success for r in step_results):
-            status = IntentStatus.CANCELLED if (error_en and "cancel" in error_en.lower()) else IntentStatus.FAILED
+        def build_report(
+            ver_status: VerificationStatus,
+            exec_status: str,
+            err_detail: Optional[str] = None,
+        ) -> PlanExecutionReport:
+            return PlanExecutionReport(
+                requested_intent=requested_intent,
+                resolved_capabilities=[s.capability_id for s in plan.steps],
+                extracted_params={s.step_id: dict(s.params) for s in plan.steps},
+                param_provenance={s.step_id: dict(s.param_provenance) for s in plan.steps},
+                validation_valid=True,
+                execution_steps=[
+                    {"step_id": r.step_id, "capability_id": r.capability_id, "success": r.success}
+                    for r in step_results
+                ],
+                execution_status=exec_status,
+                verification_status=ver_status.value,
+                error_details=err_detail,
+                provider_info={"provider": plan.provider_name, "domain_mode": plan.domain_mode},
+            )
+
+        if error_en and "cancel" in error_en.lower():
+            report = build_report(VerificationStatus.CANCELLED, PlanExecutionStatus.CANCELLED.value, error_en)
             return ExecutionOutcome(
-                status=status,
+                status=IntentStatus.CANCELLED,
                 plan=plan,
                 step_results=step_results,
                 verified=False,
                 rolled_back=rolled_back,
-                message_en=error_en or "Operation could not be completed.",
-                message_fa=error_fa or "عملیات با خطا مواجه شد و تکمیل نگردید.",
+                message_en=error_en,
+                message_fa=error_fa or "عملیات لغو شد.",
                 can_undo=can_undo,
+                verification_status=VerificationStatus.CANCELLED,
+                report=report,
             )
 
-        # Verify expected domain state changes on single-step critical capabilities
+        if rolled_back or error_en or not step_results or not all(r.success for r in step_results):
+            has_partial = any(r.success for r in step_results) and not rolled_back
+            ver_stat = VerificationStatus.PARTIAL_EXECUTION if has_partial else VerificationStatus.FAILED_ERROR
+            exec_stat = (
+                PlanExecutionStatus.ROLLED_BACK.value
+                if rolled_back
+                else (PlanExecutionStatus.PARTIAL.value if has_partial else PlanExecutionStatus.FAILED.value)
+            )
+            msg_en = error_en or "Operation could not be completed."
+            report = build_report(ver_stat, exec_stat, msg_en)
+            return ExecutionOutcome(
+                status=IntentStatus.FAILED,
+                plan=plan,
+                step_results=step_results,
+                verified=False,
+                rolled_back=rolled_back,
+                message_en=msg_en,
+                message_fa=error_fa or "عملیات با خطا مواجه شد و تکمیل نگردید.",
+                can_undo=can_undo,
+                verification_status=ver_stat,
+                report=report,
+            )
+
+        # Check for non-destructive ImagePreviewArtifact awaiting user import decision
+        preview_art: Optional[ImagePreviewArtifact] = None
+        for r in step_results:
+            if isinstance(r.data.get("preview_artifact"), ImagePreviewArtifact):
+                preview_art = r.data["preview_artifact"]
+                break
+
+        if preview_art is not None:
+            report = build_report(VerificationStatus.VERIFIED_SUCCESS, PlanExecutionStatus.COMPLETED.value)
+            return ExecutionOutcome(
+                status=IntentStatus.AWAITING_PREVIEW_DECISION,
+                plan=plan,
+                step_results=step_results,
+                verified=True,
+                rolled_back=False,
+                message_en=step_results[-1].message_en,
+                message_fa=step_results[-1].message_fa,
+                can_undo=can_undo,
+                preview_artifact=preview_art,
+                verification_status=VerificationStatus.VERIFIED_SUCCESS,
+                report=report,
+            )
+
+        # Verify expected domain state changes on critical capabilities
         verified = True
         if len(plan.steps) == 1:
             cid = plan.steps[0].capability_id
@@ -95,15 +171,19 @@ class ResultVerifier:
                 verified = False
 
         if not verified:
+            msg_en = "Post-execution verification detected no expected state change."
+            report = build_report(VerificationStatus.NO_EFFECT_OBSERVED, PlanExecutionStatus.COMPLETED.value, msg_en)
             return ExecutionOutcome(
                 status=IntentStatus.FAILED,
                 plan=plan,
                 step_results=step_results,
                 verified=False,
                 rolled_back=rolled_back,
-                message_en="Post-execution verification detected no expected state change.",
+                message_en=msg_en,
                 message_fa="بررسی پس از اجرا نشان داد تغییر مورد انتظار در سند اعمال نشده است.",
                 can_undo=can_undo,
+                verification_status=VerificationStatus.NO_EFFECT_OBSERVED,
+                report=report,
             )
 
         if len(step_results) == 1:
@@ -113,6 +193,7 @@ class ResultVerifier:
             msg_en = "Completed: " + " | ".join(r.message_en for r in step_results)
             msg_fa = "انجام شد: " + " | ".join(r.message_fa for r in step_results)
 
+        report = build_report(VerificationStatus.VERIFIED_SUCCESS, PlanExecutionStatus.COMPLETED.value)
         return ExecutionOutcome(
             status=IntentStatus.COMPLETED,
             plan=plan,
@@ -122,4 +203,6 @@ class ResultVerifier:
             message_en=msg_en,
             message_fa=msg_fa,
             can_undo=can_undo,
+            verification_status=VerificationStatus.VERIFIED_SUCCESS,
+            report=report,
         )

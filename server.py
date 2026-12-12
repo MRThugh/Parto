@@ -34,7 +34,6 @@ class SafePartoHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
         if clean_path in ("/api/status", "/api/health"):
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
-            self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
             payload = {
                 "status": "healthy",
@@ -49,7 +48,6 @@ class SafePartoHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
         if clean_path == "/api/info":
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
-            self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
             payload = {
                 "name": "Parto (پرتو)",
@@ -88,10 +86,29 @@ class SafePartoHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
             self.wfile.write(b"403 Forbidden: Access to application source files is restricted.")
             return
 
+        if clean_path == "/logo.png":
+            logo_file = os.path.join(BASE_DIR, "logo.png")
+            if os.path.isfile(logo_file):
+                with open(logo_file, "rb") as f:
+                    data = f.read()
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+
         # Root or status page request: Serve Parto Desktop App Status Page
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.end_headers()
+        index_file = os.path.join(BASE_DIR, "index.html")
+        if os.path.isfile(index_file):
+            with open(index_file, "r", encoding="utf-8") as f:
+                html = f.read()
+            rendered_html = html.replace("v0.3.1", f"v{PARTO_VERSION}").replace("Ali Kamrani (علی کامرانی)", PARTO_AUTHOR)
+            self.wfile.write(rendered_html.encode("utf-8"))
+            return
         html = """<!DOCTYPE html>
 <html lang="en">
 <head>

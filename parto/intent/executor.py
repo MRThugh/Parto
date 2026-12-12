@@ -2,7 +2,8 @@
 """
 Parto Multi-Layer Intent System — Layer 8: Execution Adapter
 Routes every validated PlanStep strictly through Parto's Architecture 2.0 domain
-subsystems (Document, DocumentController, HistoryManager, Canvas, BrushTool).
+subsystems (Document, DocumentController, HistoryManager, Canvas, BrushTool),
+dynamic registry handlers, and ImageWorkflowCoordinator (for non-destructive previews).
 Supports atomic multi-step rollback via HistoryManager.transaction() and cancellation.
 Author: Ali Kamrani (MRThugh)
 """
@@ -11,7 +12,9 @@ from __future__ import annotations
 import threading
 from typing import Any, Dict, List, Optional, Tuple
 
-from .models import ExecutionPlan, PlanStep, StepExecutionResult
+from .image_gen.workflow import ImageWorkflowCoordinator
+from .models import ExecutionPlan, PlanExecutionStatus, PlanStep, StepExecutionResult
+from .registry import CapabilityRegistry, get_capability_registry
 
 
 class _PlanCancelledError(RuntimeError):
@@ -30,6 +33,14 @@ class _StepFailedError(RuntimeError):
 class ExecutionAdapter:
     """Layer 8 processor: executes validated ExecutionPlan steps cleanly on the domain."""
 
+    def __init__(
+        self,
+        registry: Optional[CapabilityRegistry] = None,
+        image_workflow: Optional[ImageWorkflowCoordinator] = None,
+    ):
+        self.registry = registry or get_capability_registry()
+        self.image_workflow = image_workflow or ImageWorkflowCoordinator()
+
     def execute_plan(
         self,
         plan: ExecutionPlan,
@@ -47,43 +58,58 @@ class ExecutionAdapter:
         if document is None:
             return results, False, "No document instance available.", "هیچ سندی در دسترس نیست."
 
+        plan.status = PlanExecutionStatus.RUNNING
+
         if plan.use_transaction and hasattr(document, "history"):
             try:
                 with document.history.transaction(plan.summary_en or "Intent Plan"):
                     for step in plan.steps:
                         if cancel_event is not None and cancel_event.is_set():
+                            step.status = PlanExecutionStatus.CANCELLED
                             raise _PlanCancelledError("Operation cancelled by user.")
-                        res = self._execute_step(step, document, canvas, brush_tool)
+                        step.status = PlanExecutionStatus.RUNNING
+                        res = self._execute_step(step, document, canvas, brush_tool, cancel_event=cancel_event)
                         results.append(res)
+                        step.status = PlanExecutionStatus.COMPLETED if res.success else PlanExecutionStatus.FAILED
                         if not res.success:
                             raise _StepFailedError(res.message_en, res.message_fa)
-                # Ensure composite and UI change signal refresh once transaction commits
                 if hasattr(document, "invalidate_composite"):
                     document.invalidate_composite()
+                plan.status = PlanExecutionStatus.COMPLETED
                 return results, False, None, None
             except _PlanCancelledError:
+                plan.status = PlanExecutionStatus.CANCELLED
                 if hasattr(document, "invalidate_composite"):
                     document.invalidate_composite()
                 return results, True, "Execution cancelled; changes rolled back.", "اجرا لغو شد و تغییرات بازگردانده شدند."
             except _StepFailedError as exc:
+                plan.status = PlanExecutionStatus.ROLLED_BACK
                 if hasattr(document, "invalidate_composite"):
                     document.invalidate_composite()
                 return results, True, exc.msg_en, exc.msg_fa
             except Exception as exc:
+                plan.status = PlanExecutionStatus.ROLLED_BACK
                 if hasattr(document, "invalidate_composite"):
                     document.invalidate_composite()
                 return results, True, f"Execution failed and rolled back: {exc}", f"خطا در اجرا؛ تغییرات بازگردانده شدند: {exc}"
 
-        # Non-transactional sequential execution (single steps, history ops, or new_document)
+        # Non-transactional sequential execution (single steps, history ops, new_document, or image previews)
         for step in plan.steps:
             if cancel_event is not None and cancel_event.is_set():
+                step.status = PlanExecutionStatus.CANCELLED
+                plan.status = PlanExecutionStatus.CANCELLED
                 return results, False, "Execution cancelled by user.", "عملیات توسط کاربر لغو شد."
             try:
-                res = self._execute_step(step, document, canvas, brush_tool)
+                step.status = PlanExecutionStatus.RUNNING
+                res = self._execute_step(step, document, canvas, brush_tool, cancel_event=cancel_event)
                 results.append(res)
+                step.status = PlanExecutionStatus.COMPLETED if res.success else PlanExecutionStatus.FAILED
                 if not res.success:
+                    plan.status = PlanExecutionStatus.PARTIAL if any(r.success for r in results[:-1]) else PlanExecutionStatus.FAILED
                     return results, False, res.message_en, res.message_fa
             except Exception as exc:
+                step.status = PlanExecutionStatus.FAILED
+                plan.status = PlanExecutionStatus.FAILED
                 res = StepExecutionResult(
                     step_id=step.step_id,
                     capability_id=step.capability_id,
@@ -94,6 +120,7 @@ class ExecutionAdapter:
                 results.append(res)
                 return results, False, str(exc), f"خطا در اجرای عملیات: {exc}"
 
+        plan.status = PlanExecutionStatus.COMPLETED
         return results, False, None, None
 
     def _execute_step(
@@ -102,10 +129,72 @@ class ExecutionAdapter:
         document: Any,
         canvas: Optional[Any],
         brush_tool: Optional[Any],
+        cancel_event: Optional[threading.Event] = None,
     ) -> StepExecutionResult:
         cid = step.capability_id
         p = step.params
 
+        # 0. Dynamic custom handler registered on CapabilityRegistry takes precedence
+        custom_handler = self.registry.get_handler(cid)
+        if custom_handler is not None:
+            return custom_handler(step, document, canvas, brush_tool)
+
+        # 1. Generative Create / Edit / Inpaint / Import Preview capabilities
+        if cid == "cap.image.generate":
+            art, err_en, err_fa, cancelled = self.image_workflow.run_create(p, document=document, cancel_event=cancel_event)
+            if cancelled:
+                return StepExecutionResult(step.step_id, cid, False, err_en or "Cancelled.", err_fa or "لغو شد.")
+            if art is None:
+                return StepExecutionResult(step.step_id, cid, False, err_en or "Generation failed.", err_fa or "تولید تصویر ناموفق بود.")
+            return StepExecutionResult(
+                step.step_id,
+                cid,
+                True,
+                f"Generated image preview ({art.width}x{art.height}). Review and choose Import as Layer or New Document.",
+                f"پیش‌نمایش تصویر تولید شد ({art.width}×{art.height}). می‌توانید به عنوان لایه یا سند جدید وارد کنید.",
+                {"preview_id": art.preview_id, "preview_artifact": art},
+            )
+
+        if cid == "cap.image.edit":
+            art, err_en, err_fa, cancelled = self.image_workflow.run_edit(p, document=document, canvas=canvas, cancel_event=cancel_event)
+            if cancelled:
+                return StepExecutionResult(step.step_id, cid, False, err_en or "Cancelled.", err_fa or "لغو شد.")
+            if art is None:
+                return StepExecutionResult(step.step_id, cid, False, err_en or "Edit preview failed.", err_fa or "پیش‌نمایش ویرایش ناموفق بود.")
+            return StepExecutionResult(
+                step.step_id,
+                cid,
+                True,
+                f"Edited preview ready ({art.width}x{art.height}). Compare with original before importing.",
+                f"پیش‌نمایش ویرایش تصویر آماده است ({art.width}×{art.height}). قبل از ورود می‌توانید با نسخه اصلی مقایسه کنید.",
+                {"preview_id": art.preview_id, "preview_artifact": art},
+            )
+
+        if cid == "cap.image.inpaint":
+            art, err_en, err_fa, cancelled = self.image_workflow.run_inpaint(p, document=document, canvas=canvas, cancel_event=cancel_event)
+            if cancelled:
+                return StepExecutionResult(step.step_id, cid, False, err_en or "Cancelled.", err_fa or "لغو شد.")
+            if art is None:
+                return StepExecutionResult(step.step_id, cid, False, err_en or "Inpaint preview failed.", err_fa or "بازسازی محدوده ناموفق بود.")
+            return StepExecutionResult(
+                step.step_id,
+                cid,
+                True,
+                f"Inpaint preview ready ({art.width}x{art.height}). Review before importing.",
+                f"پیش‌نمایش بازسازی محدوده انتخابی آماده است ({art.width}×{art.height}).",
+                {"preview_id": art.preview_id, "preview_artifact": art},
+            )
+
+        if cid == "cap.image.import_generated":
+            ok, msg_en, msg_fa, data = self.image_workflow.import_preview_into_document(
+                preview_id=str(p.get("preview_id", "")),
+                document=document,
+                target_mode=p.get("target_mode"),
+                layer_name=p.get("layer_name"),
+            )
+            return StepExecutionResult(step.step_id, cid, ok, msg_en, msg_fa, data)
+
+        # 2. Classic Document / History / Layer / Transform / Filter / Adjust / Brush / View / Selection
         if cid == "cap.document.new":
             w = int(p.get("width", 1920))
             h = int(p.get("height", 1080))
@@ -320,7 +409,6 @@ class ExecutionAdapter:
             rect = (int(p["x1"]), int(p["y1"]), int(p["x2"]), int(p["y2"]))
             before_count = document.history.undo_count
             document.crop_document(rect)
-            # In a transaction, crop pushes onto _active_transaction_commands instead of undo_stack
             ok = (
                 document.history.undo_count > before_count
                 or document.history.is_in_transaction

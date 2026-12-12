@@ -1,10 +1,11 @@
 # parto/intent/context.py
 """
 Parto Multi-Layer Intent System — Layer 4: Context & Reference Resolution
-Extracts live document/canvas/brush context snapshots, resolves anaphoric &
-positional references ("that layer", "top layer", "previous layer", "همون لایه",
-"لایه بالایی", "شفافیتش", "اسمشو"), detects ambiguous layer names, merges
-follow-up clarification replies, and exports restricted non-sensitive metadata.
+Extracts live document/canvas/selection/brush context snapshots, resolves anaphoric,
+positional, and plural references ("that layer", "top layer", "previous layer",
+"all layers", "همون لایه", "لایه بالایی", "همه لایه‌ها", "شفافیتش", "اسمشو"),
+detects ambiguous layer names, tracks parameter provenance, merges follow-up
+clarification replies, and exports restricted non-sensitive metadata.
 Author: Ali Kamrani (MRThugh)
 """
 
@@ -15,6 +16,7 @@ from .models import (
     ExecutionOutcome,
     IntentStatus,
     NormalizedInput,
+    ParameterProvenance,
     RecognizedIntent,
 )
 
@@ -30,6 +32,11 @@ _LAYER_TARGETABLE_CAPS = frozenset({
     "cap.layer.set_opacity",
 })
 
+_PLURAL_LAYER_CAPS = frozenset({
+    "cap.layer.set_visibility",
+    "cap.layer.set_opacity",
+})
+
 
 class ContextManager:
     """Layer 4 processor: maintains multi-turn context and resolves references."""
@@ -41,6 +48,12 @@ class ContextManager:
         self.previous_layer_name: Optional[str] = None
         self.last_capability_id: Optional[str] = None
         self.pending_clarification: Optional[RecognizedIntent] = None
+        self.recent_layer_ids: List[str] = []
+        self.last_prompt: Optional[str] = None
+        self.last_style: Optional[str] = None
+        self.last_aspect_ratio: Optional[str] = None
+        self.last_generated_preview_id: Optional[str] = None
+        self.last_params: Dict[str, Any] = {}
 
     def reset(self) -> None:
         self.last_referenced_layer_id = None
@@ -49,6 +62,45 @@ class ContextManager:
         self.previous_layer_name = None
         self.last_capability_id = None
         self.pending_clarification = None
+        self.recent_layer_ids.clear()
+        self.last_prompt = None
+        self.last_style = None
+        self.last_aspect_ratio = None
+        self.last_generated_preview_id = None
+        self.last_params.clear()
+
+    def export_state(self) -> Dict[str, Any]:
+        """Serialize context state for multi-session switching."""
+        return {
+            "last_referenced_layer_id": self.last_referenced_layer_id,
+            "last_referenced_layer_name": self.last_referenced_layer_name,
+            "previous_layer_id": self.previous_layer_id,
+            "previous_layer_name": self.previous_layer_name,
+            "last_capability_id": self.last_capability_id,
+            "recent_layer_ids": list(self.recent_layer_ids),
+            "last_prompt": self.last_prompt,
+            "last_style": self.last_style,
+            "last_aspect_ratio": self.last_aspect_ratio,
+            "last_generated_preview_id": self.last_generated_preview_id,
+            "last_params": dict(self.last_params),
+        }
+
+    def restore_state(self, state: Dict[str, Any]) -> None:
+        """Restore context state when switching between sessions."""
+        self.reset()
+        if not state:
+            return
+        self.last_referenced_layer_id = state.get("last_referenced_layer_id")
+        self.last_referenced_layer_name = state.get("last_referenced_layer_name")
+        self.previous_layer_id = state.get("previous_layer_id")
+        self.previous_layer_name = state.get("previous_layer_name")
+        self.last_capability_id = state.get("last_capability_id")
+        self.recent_layer_ids = list(state.get("recent_layer_ids") or [])
+        self.last_prompt = state.get("last_prompt")
+        self.last_style = state.get("last_style")
+        self.last_aspect_ratio = state.get("last_aspect_ratio")
+        self.last_generated_preview_id = state.get("last_generated_preview_id")
+        self.last_params = dict(state.get("last_params") or {})
 
     def build_context(
         self,
@@ -74,18 +126,34 @@ class ContextManager:
 
         zoom = float(getattr(canvas, "zoom_factor", 1.0)) if canvas is not None else 1.0
 
+        # Detect live canvas selection / mask state safely without requiring GUI types
+        sel_state = getattr(canvas, "selection_state", None) if canvas is not None else None
+        if sel_state is None and canvas is not None:
+            sel_obj = getattr(canvas, "selection", None)
+            if sel_obj is not None:
+                if hasattr(sel_obj, "has_selection"):
+                    sel_state = "active" if sel_obj.has_selection() else None
+                elif hasattr(sel_obj, "is_empty"):
+                    sel_state = None if sel_obj.is_empty else "active"
+        if sel_state is None and document is not None:
+            sel_state = getattr(document, "selection_state", None)
+        has_selection = bool(sel_state and str(sel_state).lower() not in ("none", "deselect", "empty"))
+
         # Ensure tracked layer IDs still exist in current document
+        valid_ids = {getattr(l, "id", None) for l in layers}
         ref_id = self.last_referenced_layer_id
         ref_name = self.last_referenced_layer_name
-        if ref_id is not None and not any(getattr(l, "id", None) == ref_id for l in layers):
+        if ref_id is not None and ref_id not in valid_ids:
             ref_id = None
             ref_name = None
 
         prev_id = self.previous_layer_id
         prev_name = self.previous_layer_name
-        if prev_id is not None and not any(getattr(l, "id", None) == prev_id for l in layers):
+        if prev_id is not None and prev_id not in valid_ids:
             prev_id = None
             prev_name = None
+
+        recent = [lid for lid in self.recent_layer_ids if lid in valid_ids]
 
         return ConversationContext(
             has_document=has_doc,
@@ -106,6 +174,14 @@ class ContextManager:
             brush_size=brush_size,
             brush_opacity=brush_opacity,
             zoom_factor=zoom,
+            has_selection=has_selection,
+            selection_state=sel_state,
+            last_prompt=self.last_prompt,
+            last_style=self.last_style,
+            last_aspect_ratio=self.last_aspect_ratio,
+            last_generated_preview_id=self.last_generated_preview_id,
+            recent_layer_ids=recent,
+            last_params=dict(self.last_params),
         )
 
     @staticmethod
@@ -129,6 +205,8 @@ class ContextManager:
             "brush_size": ctx.brush_size,
             "brush_opacity": ctx.brush_opacity,
             "zoom_factor": round(ctx.zoom_factor, 3),
+            "has_selection": ctx.has_selection,
+            "last_capability_id": ctx.last_capability_id,
         }
 
     def merge_clarification_reply(
@@ -136,17 +214,44 @@ class ContextManager:
         norm: NormalizedInput,
         pending: RecognizedIntent,
     ) -> Optional[RecognizedIntent]:
-        """Attempt to fill missing parameters on a pending clarification intent."""
+        """Attempt to fill missing parameters on a pending clarification intent from free text."""
         cid = pending.capability_id
         txt = norm.normalized_text
+        prov = dict(pending.param_provenance)
+
+        # Ambiguous competing capabilities resolved by number or keyword
+        if pending.alternatives and norm.numbers:
+            choice_idx = int(norm.numbers[0]) - 1
+            if 0 <= choice_idx < len(pending.alternatives):
+                chosen_cid = pending.alternatives[choice_idx][0]
+                return RecognizedIntent(
+                    capability_id=chosen_cid,
+                    params=dict(pending.params),
+                    confidence=0.9,
+                    source_clause=txt,
+                    param_provenance=prov,
+                )
 
         # Duplicate-layer ambiguity reply ("1" or "index 1")
-        if "Multiple layers" in (pending.clarification_en or "") or "کدام شماره لایه" in (pending.clarification_fa or "") or "Which layer" in (pending.clarification_en or ""):
+        if (
+            "Multiple layers" in (pending.clarification_en or "")
+            or "کدام شماره لایه" in (pending.clarification_fa or "")
+            or "Which layer" in (pending.clarification_en or "")
+        ):
             if norm.numbers:
                 params = dict(pending.params)
                 params.pop("layer_name", None)
                 params["layer_index"] = int(norm.numbers[0])
-                return RecognizedIntent(cid, params, 0.92, txt, anaphora_target=pending.anaphora_target)
+                prov["layer_index"] = ParameterProvenance.USER.value
+                return RecognizedIntent(
+                    cid,
+                    params,
+                    0.92,
+                    txt,
+                    anaphora_target=pending.anaphora_target,
+                    anaphora_kind=pending.anaphora_kind,
+                    param_provenance=prov,
+                )
 
         if cid == "cap.layer.set_opacity":
             pct = None
@@ -160,10 +265,15 @@ class ContextManager:
             if pct is not None:
                 params = dict(pending.params)
                 params["opacity_percent"] = pct
+                prov["opacity_percent"] = ParameterProvenance.USER.value
                 return RecognizedIntent(
-                    cid, params, 0.9, txt,
+                    cid,
+                    params,
+                    0.9,
+                    txt,
                     anaphora_target=pending.anaphora_target,
                     anaphora_kind=pending.anaphora_kind,
+                    param_provenance=prov,
                 )
 
         elif cid == "cap.layer.rename":
@@ -184,43 +294,95 @@ class ContextManager:
             if candidate:
                 params = dict(pending.params)
                 params["new_name"] = candidate
+                prov["new_name"] = ParameterProvenance.USER.value
                 return RecognizedIntent(
-                    cid, params, 0.9, txt,
+                    cid,
+                    params,
+                    0.9,
+                    txt,
                     anaphora_target=pending.anaphora_target,
                     anaphora_kind=pending.anaphora_kind,
+                    param_provenance=prov,
                 )
 
         elif cid == "cap.layer.select":
             if norm.numbers:
-                return RecognizedIntent(cid, {"layer_index": int(norm.numbers[0])}, 0.9, txt)
+                prov["layer_index"] = ParameterProvenance.USER.value
+                return RecognizedIntent(cid, {"layer_index": int(norm.numbers[0])}, 0.9, txt, param_provenance=prov)
             candidate = norm.raw_text.strip(" \"'«»")
             if candidate:
-                return RecognizedIntent(cid, {"layer_name": candidate}, 0.85, txt)
+                prov["layer_name"] = ParameterProvenance.USER.value
+                return RecognizedIntent(cid, {"layer_name": candidate}, 0.85, txt, param_provenance=prov)
 
         elif cid == "cap.transform.rotate":
             if "180" in txt:
-                return RecognizedIntent(cid, {"direction": "180"}, 0.95, txt)
+                prov["direction"] = ParameterProvenance.USER.value
+                return RecognizedIntent(cid, {"direction": "180"}, 0.95, txt, param_provenance=prov)
             if any(k in txt for k in ("ccw", "left", "counter", "چپ", "پادساعتگرد")):
-                return RecognizedIntent(cid, {"direction": "ccw"}, 0.95, txt)
+                prov["direction"] = ParameterProvenance.USER.value
+                return RecognizedIntent(cid, {"direction": "ccw"}, 0.95, txt, param_provenance=prov)
             if any(k in txt for k in ("cw", "right", "clockwise", "90", "راست", "ساعتگرد")):
-                return RecognizedIntent(cid, {"direction": "cw"}, 0.95, txt)
+                prov["direction"] = ParameterProvenance.USER.value
+                return RecognizedIntent(cid, {"direction": "cw"}, 0.95, txt, param_provenance=prov)
 
         elif cid == "cap.transform.resize":
             if norm.dimensions:
+                prov["width"] = ParameterProvenance.USER.value
+                prov["height"] = ParameterProvenance.USER.value
                 return RecognizedIntent(
-                    cid, {"width": norm.dimensions[0], "height": norm.dimensions[1]}, 0.95, txt
+                    cid,
+                    {"width": norm.dimensions[0], "height": norm.dimensions[1]},
+                    0.95,
+                    txt,
+                    param_provenance=prov,
                 )
             if norm.percentages:
-                return RecognizedIntent(cid, {"scale_percent": norm.percentages[0]}, 0.95, txt)
+                prov["scale_percent"] = ParameterProvenance.USER.value
+                return RecognizedIntent(cid, {"scale_percent": norm.percentages[0]}, 0.95, txt, param_provenance=prov)
             if len(norm.numbers) >= 2:
+                prov["width"] = ParameterProvenance.USER.value
+                prov["height"] = ParameterProvenance.USER.value
                 return RecognizedIntent(
-                    cid, {"width": int(norm.numbers[0]), "height": int(norm.numbers[1])}, 0.9, txt
+                    cid,
+                    {"width": int(norm.numbers[0]), "height": int(norm.numbers[1])},
+                    0.9,
+                    txt,
+                    param_provenance=prov,
                 )
 
         elif cid == "cap.transform.crop":
             if len(norm.numbers) >= 4:
                 x1, y1, x2, y2 = [int(v) for v in norm.numbers[:4]]
-                return RecognizedIntent(cid, {"x1": x1, "y1": y1, "x2": x2, "y2": y2}, 0.92, txt)
+                for k in ("x1", "y1", "x2", "y2"):
+                    prov[k] = ParameterProvenance.USER.value
+                return RecognizedIntent(cid, {"x1": x1, "y1": y1, "x2": x2, "y2": y2}, 0.92, txt, param_provenance=prov)
+
+        elif cid == "cap.filter.apply":
+            from .knowledge_base import get_knowledge_base
+
+            kb = get_knowledge_base()
+            for fname, kws in kb.FILTER_KEYWORDS:
+                if any(kw in txt for kw in kws) or txt.strip() == fname:
+                    prov["filter_name"] = ParameterProvenance.USER.value
+                    return RecognizedIntent(cid, {"filter_name": fname}, 0.92, txt, param_provenance=prov)
+
+        elif cid in ("cap.image.generate", "cap.image.edit", "cap.image.inpaint"):
+            prompt_text = (norm.preserved_prompt or norm.raw_text or "").strip()
+            if prompt_text:
+                params = dict(pending.params)
+                params["prompt"] = prompt_text
+                prov["prompt"] = ParameterProvenance.USER.value
+                if norm.aspect_ratio:
+                    params["aspect_ratio"] = norm.aspect_ratio
+                    prov["aspect_ratio"] = ParameterProvenance.USER.value
+                return RecognizedIntent(
+                    cid,
+                    params,
+                    0.92,
+                    txt,
+                    param_provenance=prov,
+                    domain_mode=pending.domain_mode,
+                )
 
         return None
 
@@ -230,16 +392,49 @@ class ContextManager:
         ctx: ConversationContext,
         document: Any = None,
     ) -> List[RecognizedIntent]:
-        """Resolve anaphora, positional layer roles, named layer targets, and ambiguities."""
+        """Resolve anaphora, positional/plural layer roles, named layer targets, and ambiguities."""
         resolved: List[RecognizedIntent] = []
         layers = list(getattr(document, "layers", [])) if document is not None else []
         simulated_new_layer = False
 
         for intent in intents:
             params = dict(intent.params)
+            prov = dict(intent.param_provenance)
+            for k in params:
+                prov.setdefault(k, ParameterProvenance.USER.value)
+
             needs_clarification = intent.needs_clarification
             clar_en = intent.clarification_en
             clar_fa = intent.clarification_fa
+
+            # 0. Plural anaphora expansion ("hide all layers" / "همه لایه‌ها رو مخفی کن")
+            if (
+                (intent.anaphora_kind == "all" or params.get("target_scope") == "all")
+                and intent.capability_id in _PLURAL_LAYER_CAPS
+                and "layer_index" not in params
+                and "layer_name" not in params
+                and layers
+            ):
+                for idx in range(len(layers)):
+                    p_copy = dict(params)
+                    p_copy["layer_index"] = idx
+                    prov_copy = dict(prov)
+                    prov_copy["layer_index"] = ParameterProvenance.CONTEXT.value
+                    resolved.append(
+                        RecognizedIntent(
+                            capability_id=intent.capability_id,
+                            params=p_copy,
+                            confidence=intent.confidence,
+                            source_clause=intent.source_clause,
+                            anaphora_target=True,
+                            anaphora_kind="all",
+                            explanation_en=intent.explanation_en,
+                            explanation_fa=intent.explanation_fa,
+                            param_provenance=prov_copy,
+                            domain_mode=intent.domain_mode,
+                        )
+                    )
+                continue
 
             # 1. Resolve explicit layer_name -> layer_index (and check duplicate-name ambiguity)
             if "layer_name" in params and params["layer_name"] and layers:
@@ -264,15 +459,17 @@ class ContextManager:
                                 f"چند لایه با نام «{params['layer_name']}» وجود دارد (شماره‌های {matches}). "
                                 "کدام شماره لایه مدنظر است؟"
                             ),
+                            param_provenance=prov,
+                            domain_mode=intent.domain_mode,
                         )
                     )
                     continue
                 if len(matches) == 1:
                     params["layer_index"] = matches[0]
+                    prov["layer_index"] = ParameterProvenance.CONTEXT.value
                     if intent.capability_id not in ("cap.layer.delete", "cap.layer.select"):
                         params.pop("layer_name", None)
                 elif intent.capability_id not in ("cap.layer.delete", "cap.layer.select"):
-                    # Keep clean error instead of unknown parameter schema error
                     resolved.append(
                         RecognizedIntent(
                             capability_id=intent.capability_id,
@@ -282,6 +479,8 @@ class ContextManager:
                             needs_clarification=True,
                             clarification_en=f"Layer '{params['layer_name']}' was not found. Which layer index should I use?",
                             clarification_fa=f"لایه «{params['layer_name']}» پیدا نشد. شماره لایه مورد نظر را مشخص کنید.",
+                            param_provenance=prov,
+                            domain_mode=intent.domain_mode,
                         )
                     )
                     continue
@@ -298,8 +497,10 @@ class ContextManager:
 
                 if kind == "top":
                     params["layer_index"] = len(layers) - 1
+                    prov["layer_index"] = ParameterProvenance.CONTEXT.value
                 elif kind == "bottom":
                     params["layer_index"] = 0
+                    prov["layer_index"] = ParameterProvenance.CONTEXT.value
                 elif kind == "previous":
                     target_idx: Optional[int] = None
                     for candidate_id in (ctx.previous_layer_id, ctx.last_referenced_layer_id):
@@ -314,6 +515,7 @@ class ContextManager:
                         target_idx = ctx.active_layer_index - 1
                     if target_idx is not None:
                         params["layer_index"] = target_idx
+                        prov["layer_index"] = ParameterProvenance.CONTEXT.value
                     elif len(layers) > 1:
                         needs_clarification = True
                         clar_en = "There is no previous layer in context. Which layer index or name should I use?"
@@ -321,14 +523,17 @@ class ContextManager:
                 elif kind == "active":
                     if 0 <= ctx.active_layer_index < len(layers):
                         params["layer_index"] = ctx.active_layer_index
+                        prov["layer_index"] = ParameterProvenance.CONTEXT.value
                 elif kind == "last_referenced":
                     if ctx.last_referenced_layer_id:
                         for i, lay in enumerate(layers):
                             if getattr(lay, "id", None) == ctx.last_referenced_layer_id:
                                 params["layer_index"] = i
+                                prov["layer_index"] = ParameterProvenance.CONTEXT.value
                                 break
                     elif len(layers) == 1:
                         params["layer_index"] = 0
+                        prov["layer_index"] = ParameterProvenance.CONTEXT.value
                     elif any(
                         cue in (intent.source_clause or "")
                         for cue in ("that layer", "همون لایه", "همان لایه", "اون لایه")
@@ -337,9 +542,19 @@ class ContextManager:
                         clar_en = "Which layer do you mean by 'that layer'? Please specify its name or index."
                         clar_fa = "منظورتان کدام لایه است؟ لطفاً نام یا شماره لایه را مشخص کنید."
 
-            # Track if a prior step in this multi-step chain creates/duplicates a layer
-            if intent.capability_id in ("cap.layer.create", "cap.layer.duplicate"):
-                simulated_new_layer = True
+            # 3. Context continuity for iterative image editing/generation ("change style to watercolor" / "again")
+            if intent.capability_id == "cap.image.generate":
+                if not params.get("prompt") and ctx.last_prompt and any(
+                    cue in (intent.source_clause or "")
+                    for cue in ("same", "again", "retry", "similar", "دوباره", "مشابه", "همون", "همان")
+                ):
+                    params["prompt"] = ctx.last_prompt
+                    prov["prompt"] = ParameterProvenance.CONTEXT.value
+                    needs_clarification = False
+
+            if intent.capability_id in ("cap.image.create", "cap.layer.create", "cap.layer.duplicate"):
+                if intent.capability_id in ("cap.layer.create", "cap.layer.duplicate"):
+                    simulated_new_layer = True
 
             resolved.append(
                 RecognizedIntent(
@@ -355,20 +570,44 @@ class ContextManager:
                     explanation_en=intent.explanation_en,
                     explanation_fa=intent.explanation_fa,
                     is_unsupported=intent.is_unsupported,
+                    param_provenance=prov,
+                    alternatives=list(intent.alternatives),
+                    domain_mode=intent.domain_mode,
                 )
             )
         return resolved
 
     def record_outcome(self, outcome: ExecutionOutcome, document: Any) -> None:
-        if outcome.status != IntentStatus.COMPLETED or document is None:
+        if outcome.preview_artifact is not None:
+            art = outcome.preview_artifact
+            self.last_generated_preview_id = art.preview_id
+            if art.prompt:
+                self.last_prompt = art.prompt
+            if art.style:
+                self.last_style = art.style
+            if art.aspect_ratio:
+                self.last_aspect_ratio = art.aspect_ratio
+
+        if outcome.status not in (IntentStatus.COMPLETED, IntentStatus.AWAITING_PREVIEW_DECISION):
             return
+
         if outcome.plan and outcome.plan.steps:
-            self.last_capability_id = outcome.plan.steps[-1].capability_id
+            last_step = outcome.plan.steps[-1]
+            self.last_capability_id = last_step.capability_id
+            self.last_params = dict(last_step.params)
+            if last_step.params.get("prompt"):
+                self.last_prompt = str(last_step.params["prompt"])
+            if last_step.params.get("style"):
+                self.last_style = str(last_step.params["style"])
+            if last_step.params.get("aspect_ratio"):
+                self.last_aspect_ratio = str(last_step.params["aspect_ratio"])
+
+        if document is None:
+            return
 
         layers = list(getattr(document, "layers", []))
         target_layer = getattr(document, "active_layer", None)
 
-        # If last executed step targeted a specific layer_index (e.g. hide top layer), remember it
         if outcome.plan and outcome.plan.steps:
             last_step = outcome.plan.steps[-1]
             idx = last_step.params.get("layer_index")
@@ -383,3 +622,6 @@ class ContextManager:
                 self.previous_layer_name = self.last_referenced_layer_name
             self.last_referenced_layer_id = new_id
             self.last_referenced_layer_name = new_name
+            if new_id:
+                self.recent_layer_ids = [new_id] + [x for x in self.recent_layer_ids if x != new_id]
+                self.recent_layer_ids = self.recent_layer_ids[:10]

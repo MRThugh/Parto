@@ -1,8 +1,9 @@
 # parto/intent/planner.py
 """
-Parto Multi-Layer Intent System — Layer 6: Action Planning & Multi-Step Orchestration
-Transforms recognized intents into an ordered ExecutionPlan with dependencies,
-atomic transaction flags, confirmation gates, and bilingual plan summaries.
+Parto Multi-Layer Intent System — Layer 6: Action Planning & Multi-Step DAG Orchestration
+Transforms recognized intents into an ordered ExecutionPlan with explicit DAG
+dependencies, cycle protection, parameter provenance, atomic transaction flags,
+confirmation gates, and bilingual plan summaries.
 Author: Ali Kamrani (MRThugh)
 """
 
@@ -11,13 +12,17 @@ from typing import Any, Dict, List, Optional
 import uuid
 
 from .models import (
+    AssistantDomainMode,
     ConversationContext,
     ExecutionPlan,
     LanguageCode,
+    PlanExecutionStatus,
     PlanStep,
     RecognizedIntent,
 )
 from .registry import CapabilityRegistry, get_capability_registry
+
+MAX_PLAN_STEPS = 16
 
 _NON_TRANSACTIONAL_CAPS = frozenset({
     "cap.document.new",
@@ -26,11 +31,15 @@ _NON_TRANSACTIONAL_CAPS = frozenset({
     "cap.history.redo",
     "cap.view.zoom",
     "cap.brush.configure",
+    "cap.image.generate",
+    "cap.image.edit",
+    "cap.image.inpaint",
+    "cap.image.import_generated",
 })
 
 
 class ActionPlanner:
-    """Layer 6 processor: generates structured ExecutionPlan instances."""
+    """Layer 6 processor: generates structured DAG ExecutionPlan instances."""
 
     def __init__(self, registry: Optional[CapabilityRegistry] = None):
         self.registry = registry or get_capability_registry()
@@ -41,13 +50,15 @@ class ActionPlanner:
         context: ConversationContext,
         language: LanguageCode = LanguageCode.EN,
         provider_name: str = "native",
+        domain_mode: Optional[AssistantDomainMode] = None,
     ) -> ExecutionPlan:
         plan_id = uuid.uuid4().hex[:10]
+        ordered_intents = self._order_intents(intents[:MAX_PLAN_STEPS])
         steps: List[PlanStep] = []
         requires_conf = False
         reasons: List[str] = []
 
-        for idx, intent in enumerate(intents):
+        for idx, intent in enumerate(ordered_intents):
             cap = self.registry.get(intent.capability_id)
             step_id = f"{plan_id}_s{idx + 1}"
             deps = [steps[-1].step_id] if steps else []
@@ -62,6 +73,8 @@ class ActionPlanner:
                         description_fa=f"عملیات ناشناخته: {intent.capability_id}",
                         depends_on=deps,
                         requires_confirmation=False,
+                        status=PlanExecutionStatus.PENDING,
+                        param_provenance=dict(intent.param_provenance),
                     )
                 )
                 continue
@@ -81,20 +94,24 @@ class ActionPlanner:
                     description_fa=desc_fa,
                     depends_on=deps,
                     requires_confirmation=step_conf,
+                    status=PlanExecutionStatus.PENDING,
+                    param_provenance=dict(intent.param_provenance),
+                    idempotent=cap.idempotent,
                 )
             )
 
         transactional_steps = [s for s in steps if s.capability_id not in _NON_TRANSACTIONAL_CAPS]
-        # Only group into a single atomic history transaction when all steps after any document.new
-        # are multiple transactional domain edits and there are no history-stack commands mixed in.
         has_history_or_reset = any(
-            s.capability_id in ("cap.document.new", "cap.history.undo", "cap.history.redo")
+            s.capability_id in ("cap.document.new", "cap.history.undo", "cap.history.redo", "cap.image.generate", "cap.image.edit", "cap.image.inpaint")
             for s in steps
         )
         use_tx = (len(transactional_steps) > 1) and (not has_history_or_reset)
 
         summary_en = " -> ".join(s.description_en for s in steps) if steps else "No action"
         summary_fa = " ← ".join(s.description_fa for s in steps) if steps else "بدون عملیات"
+        resolved_domain = domain_mode.value if domain_mode else (
+            ordered_intents[0].domain_mode if ordered_intents else AssistantDomainMode.CONTROL.value
+        )
 
         return ExecutionPlan(
             plan_id=plan_id,
@@ -106,7 +123,42 @@ class ActionPlanner:
             summary_fa=summary_fa,
             language=language,
             provider_name=provider_name,
+            status=PlanExecutionStatus.PENDING,
+            domain_mode=resolved_domain,
         )
+
+    @staticmethod
+    def _order_intents(intents: List[RecognizedIntent]) -> List[RecognizedIntent]:
+        """Ensure document creation precedes layer/filter ops if present in the same turn."""
+        if len(intents) <= 1:
+            return list(intents)
+        doc_new = [i for i in intents if i.capability_id == "cap.document.new"]
+        rest = [i for i in intents if i.capability_id != "cap.document.new"]
+        return doc_new + rest
+
+    @staticmethod
+    def has_cycle(steps: List[PlanStep]) -> bool:
+        """Detect cycles or invalid dependency references in ExecutionPlan DAG."""
+        id_set = {s.step_id for s in steps}
+        indegree: Dict[str, int] = {s.step_id: 0 for s in steps}
+        adj: Dict[str, List[str]] = {s.step_id: [] for s in steps}
+        for s in steps:
+            for dep in s.depends_on:
+                if dep not in id_set or dep == s.step_id:
+                    return True
+                adj[dep].append(s.step_id)
+                indegree[s.step_id] += 1
+
+        queue = [sid for sid, deg in indegree.items() if deg == 0]
+        visited = 0
+        while queue:
+            cur = queue.pop(0)
+            visited += 1
+            for nxt in adj[cur]:
+                indegree[nxt] -= 1
+                if indegree[nxt] == 0:
+                    queue.append(nxt)
+        return visited != len(steps)
 
     @staticmethod
     def _describe_step(
@@ -180,4 +232,17 @@ class ActionPlanner:
                 return f"Adjust color ({', '.join(parts_en)})", f"تنظیم رنگ ({'، '.join(parts_fa)})"
         if capability_id == "cap.brush.configure":
             return f"Configure brush ({params})", f"تنظیم قلم‌مو ({params})"
+        if capability_id == "cap.image.generate":
+            snippet = str(params.get("prompt", ""))[:40]
+            ar = params.get("aspect_ratio", "1:1")
+            return f"Generate preview ('{snippet}', {ar})", f"تولید پیش‌نمایش تصویر («{snippet}»، {ar})"
+        if capability_id == "cap.image.edit":
+            snippet = str(params.get("prompt", ""))[:40]
+            return f"AI Edit preview ('{snippet}')", f"پیش‌نمایش ویرایش تصویر («{snippet}»)"
+        if capability_id == "cap.image.inpaint":
+            snippet = str(params.get("prompt", ""))[:40]
+            return f"Inpaint selection preview ('{snippet}')", f"پیش‌نمایش بازسازی محدوده («{snippet}»)"
+        if capability_id == "cap.image.import_generated":
+            mode = params.get("target_mode", "new_layer")
+            return f"Import generated image ({mode})", f"ورود تصویر تولیدشده ({mode})"
         return title_en, title_fa

@@ -1,24 +1,28 @@
-# Parto — External AI API Configuration Guide
+# Parto — External AI & Image Generation Configuration Guide
 
-**Applies to:** Parto (`parto.intent.providers`, `parto.intent.security`, `parto.ui.dialogs.ai_settings`)  
-**Default Mode:** Native Offline Intent (`ai_enabled = False`) — no API key, account, or internet connection required.
-
----
-
-## 1. Overview & Architecture
-
-Parto supports two cleanly decoupled intent recognition modes via `create_provider_from_preferences()`:
-
-1. **Native Offline Intent (Default)**: Runs 100% locally via `InputNormalizer`, `IntentRecognizer`, and `ContextManager` with zero network calls.
-2. **Optional External AI Provider (`OpenAICompatibleProvider`)**: Translates natural commands into registered `cap.*` tool calls (`CapabilityRegistry.list_tool_schemas()`), then executes them through the exact same `ActionPlanner -> PermissionValidator -> ExecutionAdapter -> ResultVerifier` pipeline with full Undo/Redo support.
-
-> **Security Guarantee:** External AI providers can never bypass `PermissionValidator` or execute arbitrary shell/Python/filesystem code. Unregistered tool names returned by a remote model are immediately rejected.
+**Applies to:** Parto (`parto.intent.providers`, `parto.intent.image_gen`, `parto.intent.security`, `parto.ui.dialogs.ai_settings`)  
+**Default Mode:** Native Offline Intent (`ai_enabled = False`, `image_gen_provider = "none"`) — no API key, account, or internet connection required.
 
 ---
 
-## 2. Supported Provider Presets
+## 1. Overview & Decoupled Architecture
 
-In **Command Assistant (`F6`) -> AI Settings (`⚙`)**, you can select any preset or configure a custom OpenAI-compatible server:
+Parto strictly separates **Intent & Assistant AI** from **External Image Generation** across both backend modules and the dual-tab Settings UI (**Intent Assistant** tab and **Image Generation** tab):
+
+1. **Native Offline Intent (Default)**: Runs 100% locally via `InputNormalizer`, `OfflineKnowledgeBase`, `IntentRecognizer`, and `ContextManager` with zero network calls.
+2. **Optional Intent LLM Provider (`parto/intent/providers/OpenAICompatibleProvider`)**: Translates complex natural language into registered `cap.*` tool calls (`CapabilityRegistry.list_tool_schemas()`), routed through `ActionPlanner -> PermissionValidator -> ExecutionAdapter -> ResultVerifier`.
+3. **Optional Image Generation Provider (`parto/intent/image_gen/providers.py`)**: Powers generative synthesis, editing, and inpainting (`cap.image.generate`, `cap.image.edit`, `cap.image.inpaint`) and always stages outputs as non-destructive `ImagePreviewArtifact`s requiring explicit user approval before modifying any document.
+
+> **Security & Privacy Guarantees:**
+> - Text/Intent LLM providers **never** receive pixel data or filesystem paths—only restricted canvas metadata (`export_restricted_snapshot`).
+> - External Image Generation providers only receive layer/canvas/mask images when `AgentPermissions.allow_external_image_upload=True`, and by default prompt for explicit confirmation (`require_pixel_upload_confirmation=True`) before uploading pixels.
+> - Intent API keys and Image Generation API keys are stored in completely separate credential namespaces (`api_key:<provider>` vs `image_gen:<provider>`).
+
+---
+
+## 2. Intent & Assistant AI Providers
+
+In **Assistant (`F6`) -> AI Settings (`⚙`) -> Intent Assistant**, configure any OpenAI-compatible text/tool model:
 
 | Provider ID | Label | Default Base URL | Example Model | API Key Required |
 | :--- | :--- | :--- | :--- | :---: |
@@ -29,53 +33,44 @@ In **Command Assistant (`F6`) -> AI Settings (`⚙`)**, you can select any prese
 | `ollama` | Ollama (Local) | `http://localhost:11434/v1` | `llama3.1` | No |
 | `lmstudio` | LM Studio (Local) | `http://localhost:1234/v1` | `local-model` | No |
 
-Switching providers in the dialog updates defaults cleanly when fields are empty or still hold the previous preset's default URL/model, and preserves separate saved API keys per provider (`account_for_provider(provider_type)`).
+`OpenAICompatibleProvider.validate_endpoint()` normalizes base URLs cleanly to `.../chat/completions` and rejects non-HTTP(S) schemes or incompatible endpoints (such as `/embeddings` or `/images/generations`).
 
 ---
 
-## 3. Base URL Normalization & Endpoint Rules
+## 3. Image Generation Providers (`parto/intent/image_gen/`)
 
-`OpenAICompatibleProvider.validate_endpoint()` accepts either a Base URL or a full Chat Completions URL:
+In **AI Settings (`⚙`) -> Image Generation**, configure an optional generative backend independently of your Intent LLM:
 
-- `https://api.openai.com/v1` → normalized to `https://api.openai.com/v1/chat/completions`
-- `http://localhost:11434/` → normalized to `http://localhost:11434/v1/chat/completions`
-- `https://generativelanguage.googleapis.com/v1beta/openai` → normalized to `https://generativelanguage.googleapis.com/v1beta/openai/chat/completions`
-- `https://openrouter.ai/api/v1/chat/completions` → kept as-is
+| Provider ID | Class | Auth / Transport | Typical Endpoint | Capabilities |
+| :--- | :--- | :--- | :--- | :--- |
+| `none` | `NullImageProvider` | Offline / disabled | — | Safely blocks external generation when disabled |
+| `openai_images` | `OpenAIImagesProvider` | `Authorization: Bearer` | `https://api.openai.com/v1` | Text-to-image, image edit, masked inpaint |
+| `gemini_imagen` | `GeminiImagenProvider` | `x-goog-api-key` header | `https://generativelanguage.googleapis.com/v1beta` | Imagen / Gemini image generation |
+| `a1111_local` | `Automatic1111LocalProvider` | Local HTTP (optional auth) | `http://127.0.0.1:7860` | Local `txt2img` & `img2img` / inpaint |
 
-Rejected endpoints (validated before saving or probing):
-- Non-HTTP(S) schemes (e.g. `ftp://`), missing host, or whitespace/newlines in the URL.
-- Legacy or incompatible endpoints ending in `/completions`, `/embeddings`, or `/images/generations`.
+All image providers implement `test_connection()` for live endpoint verification and `_fail_from_exception()` so secrets in headers or URLs are never exposed in error messages.
 
 ---
 
-## 4. Credential Security & Persistence
+## 4. Credential Security, Isolation & Persistence
 
-- **OS Keyring Primary Storage**: API keys are stored via Python `keyring` (when available) under service `"PartoImageEditor"` and per-provider account IDs (e.g., `external_ai_api_key:openai`).
-- **Restricted File Fallback**: When an OS keyring backend is unavailable, `CredentialStore` stores credentials in a user-local file outside preferences JSON with `0o600` file permissions and `0o700` directory permissions. Stale fallback file entries are cleaned up when keyring writes succeed.
-- **UI Protection**:
-  - The API key field uses password masking (`QLineEdit.Password`) by default with an explicit **Show / Hide** toggle button (`btn_toggle_key`).
-  - Previously saved keys are never echoed back in plaintext; the input displays a masked hint placeholder (`sk-****...`).
-  - Typing a new key updates only the selected provider's credential; clicking **Clear Key** removes the stored credential and prevents stale saved-key fallback during connection tests.
-- **Preferences Persistence**: Non-secret preferences (`ai_enabled`, `provider_type`, `endpoint_url`, `model`, `timeout_seconds`) persist via `AIPreferencesStore` (`QSettings` or JSON) across restarts. Empty `endpoint_url` or `model` values are preserved instead of being silently overwritten.
-- **Secret Redaction**: Diagnostic warnings on logger `parto.intent.ai` and UI error messages pass through `_sanitize_error()` / `mask_secret()` so API keys never appear in logs or dialogs.
+- **OS Keyring Primary Storage + `0o600` Fallback**: `CredentialStore` stores secrets via Python `keyring` (service `"PartoImageEditor"`) when available, falling back to an isolated `0o600` credentials store (`0o700` directory), never inside `settings.json`.
+- **Namespace Isolation**:
+  - Intent LLM credentials: `CredentialStore.set_api_key(...)` / `get_api_key(...)` → account `external_ai_api_key:<provider>`
+  - Image Generation credentials: `CredentialStore.set_image_api_key(...)` / `get_image_api_key(...)` → account `image_gen:<provider>`
+  - Clearing or rotating keys in one domain never affects credentials in the other.
+- **UI Protection & Redaction**:
+  - Password fields (`QLineEdit.Password`) with **Show / Hide** toggles mask saved secrets and display masked hints instead of echoing plaintext keys.
+  - All exceptions and audit entries pass through `_redact_secrets` / `_sanitize_error` (`parto/intent/security.py`).
+- **Preferences Persistence**: Non-secret preferences (Intent provider/model/endpoint/timeout and Image Gen provider/model/endpoint/default size/style + `allow_external_image_upload`) persist independently via `AIPreferencesStore`.
 
 ---
 
 ## 5. Testing & Troubleshooting Connection Errors
 
-Clicking **Test Connection** runs a real off-thread HTTP `POST` chat-completion probe (`max_tokens=5`, automatically retrying with `max_completion_tokens=5` if required by newer reasoning models) against the active form configuration—never reporting success merely because settings were saved.
+Clicking **Test Connection** on either tab executes a live off-thread (`QThread`) HTTP probe against the configured provider (`POST .../chat/completions` for Intent LLMs; lightweight endpoint probe for Image Generation backends):
 
-Common classified errors shown in both English and Persian:
-
-| Failure Condition | User-Facing Diagnostic |
-| :--- | :--- |
-| Empty or whitespace Base URL / wrong scheme | Clear validation error before sending network requests |
-| Missing or invalid model name | Explicit prompt to enter a valid model identifier |
-| Missing API key (remote provider) | Prompts user to enter a key or switch to Native Offline mode |
-| HTTP `401` / `403` | Authentication failed: invalid or unauthorized API key |
-| HTTP `400` / `404` / `422` with model error body | Unknown or unsupported model `'...'` |
-| HTTP `404` / `405` (non-model) | Unsupported or incorrect endpoint URL / Base URL |
-| HTTP `429` | Rate limit or quota exceeded; retry later |
-| HTTP `5xx` | Provider server error |
-| HTML page or malformed JSON response | Invalid response format (e.g., proxy/wrong Base URL returning HTML) |
-| Socket timeout / `URLError` | Timeout duration or network failure details |
+- **401 / 403**: Invalid or unauthorized API key for the selected provider domain.
+- **400 / 404 / 422**: Incorrect model ID or mismatched Base URL / endpoint path.
+- **429 / 5xx**: Provider rate limit, quota exhaustion, or remote server error.
+- **Timeout / Network Error**: Unreachable local server (`Ollama`, `LM Studio`, `Automatic1111`) or remote connectivity timeout.
