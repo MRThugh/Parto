@@ -7,12 +7,13 @@ Author & Maintainer: Ali Kamrani (علی کامرانی)
 
 from __future__ import annotations
 from typing import Optional, Tuple, List
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, Signal, QSize
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QWidget,
     QVBoxLayout,
     QHBoxLayout,
+    QGridLayout,
     QLabel,
     QToolButton,
     QColorDialog,
@@ -22,6 +23,7 @@ from parto.brush.models.settings import BrushSettings
 from .widgets.color_chip import ColorChipButton
 from .widgets.section import CollapsibleSection
 from parto.themes.manager import get_theme_manager
+from parto.resources.icons import get_parto_icon
 
 
 from parto.localization import t
@@ -61,7 +63,8 @@ class BrushColorSection(QWidget):
             (34, 197, 94, 255),
             (234, 179, 8, 255),
         ]
-        self._recent_buttons: List[QToolButton] = []
+        self._palette_buttons: List[Tuple[QToolButton, str]] = []
+        self._recent_buttons: List[ColorChipButton] = []
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -72,7 +75,7 @@ class BrushColorSection(QWidget):
 
         # 1. Dual chips row: FG, BG, Swap (X), Default (D)
         chips_row = QHBoxLayout()
-        chips_row.setSpacing(8)
+        chips_row.setSpacing(6)
 
         self.lbl_fg = QLabel(t("brush.color.fg", default="FG:"), self)
         self.lbl_fg.setStyleSheet("font-size: 11px; font-weight: 500;")
@@ -93,15 +96,15 @@ class BrushColorSection(QWidget):
         chips_row.addWidget(self.chip_bg)
 
         self.btn_swap = QToolButton(self)
-        self.btn_swap.setText("⇄")
-        self.btn_swap.setFixedSize(24, 24)
+        self.btn_swap.setFixedSize(26, 24)
+        self.btn_swap.setIconSize(QSize(14, 14))
         self.btn_swap.setToolTip(t("brush.bar.swap_colors", default="Swap Foreground and Background (X)"))
         self.btn_swap.clicked.connect(self._on_swap_colors)
         chips_row.addWidget(self.btn_swap)
 
         self.btn_reset = QToolButton(self)
-        self.btn_reset.setText("D")
-        self.btn_reset.setFixedSize(24, 24)
+        self.btn_reset.setFixedSize(26, 24)
+        self.btn_reset.setIconSize(QSize(14, 14))
         self.btn_reset.setToolTip(t("brush.bar.reset_colors", default="Reset to Default Black & White (D)"))
         self.btn_reset.clicked.connect(self._on_reset_colors)
         chips_row.addWidget(self.btn_reset)
@@ -109,32 +112,55 @@ class BrushColorSection(QWidget):
         chips_row.addStretch()
         self.section.add_layout(chips_row)
 
-        # 2. Standard Palette Swatches
-        pal_row = QHBoxLayout()
-        pal_row.setSpacing(4)
-        for hex_code, name in PALETTE_SWATCHES:
+        # 2. Standard Palette Swatches (5x2 responsive grid so swatches never overflow narrow docks)
+        pal_grid = QGridLayout()
+        pal_grid.setContentsMargins(0, 0, 0, 0)
+        pal_grid.setSpacing(5)
+        for idx, (hex_code, name) in enumerate(PALETTE_SWATCHES):
             btn = QToolButton(self)
-            btn.setFixedSize(18, 18)
+            btn.setFixedSize(22, 20)
             btn.setCursor(Qt.PointingHandCursor)
             btn.setToolTip(f"{name} ({hex_code})")
-            btn.setStyleSheet(f"background-color: {hex_code}; border: 1px solid #3f3f46; border-radius: 3px;")
             btn.clicked.connect(lambda _, c=hex_code: self._set_color_from_hex(c))
-            pal_row.addWidget(btn)
-        pal_row.addStretch()
-        self.section.add_layout(pal_row)
+            self._palette_buttons.append((btn, hex_code))
+            pal_grid.addWidget(btn, idx // 5, idx % 5)
+        pal_grid.setColumnStretch(5, 1)
+        self.section.content_layout.addLayout(pal_grid)
 
         # 3. Recent Colors Row
         recent_label_row = QHBoxLayout()
         self.lbl_recent = QLabel(t("brush.color.recent", default="Recent Colors:"), self)
-        self.lbl_recent.setStyleSheet("font-size: 10px; opacity: 0.75;")
         recent_label_row.addWidget(self.lbl_recent)
         recent_label_row.addStretch()
         self.section.add_layout(recent_label_row)
 
         self.recent_swatches_layout = QHBoxLayout()
-        self.recent_swatches_layout.setSpacing(4)
+        self.recent_swatches_layout.setSpacing(5)
         self.section.add_layout(self.recent_swatches_layout)
         self._rebuild_recent_swatches()
+
+        self._apply_theme()
+        get_theme_manager().theme_changed.connect(lambda _: self._apply_theme())
+        self.sync_from_settings()
+
+    def _apply_theme(self) -> None:
+        pal = get_theme_manager().get_palette()
+        border = pal.get("border", "#3f3f46")
+        text_col = pal.get("text", "#f4f4f5")
+        text_sec = pal.get("text_secondary", pal.get("text_muted", "#a1a1aa"))
+
+        self.btn_swap.setIcon(get_parto_icon("swap", text_col, size=14))
+        self.btn_reset.setIcon(get_parto_icon("reset", text_col, size=14))
+        self.lbl_fg.setStyleSheet(f"font-size: 11px; font-weight: 500; color: {text_col};")
+        self.lbl_bg.setStyleSheet(f"font-size: 11px; font-weight: 500; color: {text_col};")
+        self.lbl_recent.setStyleSheet(f"font-size: 10px; font-weight: 600; color: {text_sec};")
+
+        for btn, hex_code in self._palette_buttons:
+            btn.setStyleSheet(f"background-color: {hex_code}; border: 1px solid {border}; border-radius: 3px;")
+
+        for chip in self._recent_buttons:
+            chip._border_color = border
+            chip.update()
 
         self.sync_from_settings()
 
@@ -195,19 +221,21 @@ class BrushColorSection(QWidget):
         self._rebuild_recent_swatches()
 
     def _rebuild_recent_swatches(self) -> None:
-        # Clear layout items
+        self._recent_buttons.clear()
         while self.recent_swatches_layout.count():
             item = self.recent_swatches_layout.takeAt(0)
             w = item.widget()
             if w:
                 w.deleteLater()
 
+        border = get_theme_manager().get_palette().get("border", "#3f3f46")
         for rgba in self._recent_colors:
             btn = ColorChipButton(self)
-            btn.setFixedSize(18, 18)
-            btn.set_rgba(rgba, border_color="#3f3f46")
+            btn.setFixedSize(19, 19)
+            btn.set_rgba(rgba, border_color=border)
             btn.setToolTip(f"#{rgba[0]:02X}{rgba[1]:02X}{rgba[2]:02X}")
             btn.clicked.connect(lambda _, col=rgba: self._set_color_from_rgba(col))
+            self._recent_buttons.append(btn)
             self.recent_swatches_layout.addWidget(btn)
 
         self.recent_swatches_layout.addStretch()

@@ -12,8 +12,10 @@ from PySide6.QtWidgets import (
     QWidget,
     QVBoxLayout,
     QHBoxLayout,
+    QGridLayout,
     QLabel,
     QComboBox,
+    QSizePolicy,
 )
 from parto.brush.models.settings import BrushSettings
 from .widgets.section import CollapsibleSection
@@ -55,6 +57,14 @@ class BrushDynamicsSection(QWidget):
         self.section = CollapsibleSection(t("brush.studio.dynamics_title", default="Dynamics"), collapsed=True, parent=self)
         layout.addWidget(self.section)
 
+        self._grid = QGridLayout()
+        self._grid.setContentsMargins(0, 0, 0, 0)
+        self._grid.setHorizontalSpacing(10)
+        self._grid.setVerticalSpacing(6)
+        self._grid.setColumnStretch(1, 1)
+        self._row_idx = 0
+        self.section.content_layout.addLayout(self._grid)
+
         # 1. Size Dynamics
         self.lbl_size, self.combo_size = self._create_row(
             t("brush.bar.size", default="Size:"),
@@ -90,21 +100,21 @@ class BrushDynamicsSection(QWidget):
         self.sync_from_settings()
 
     def _create_row(self, label: str, options: List[str], tooltip: str) -> tuple[QLabel, QComboBox]:
-        row = QHBoxLayout()
-        row.setSpacing(8)
-
         lbl = QLabel(label, self)
-        lbl.setFixedWidth(70)
+        lbl.setMinimumWidth(0)
+        lbl.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
         lbl.setStyleSheet("font-size: 11px; font-weight: 500;")
         lbl.setToolTip(tooltip)
-        row.addWidget(lbl)
 
         combo = QComboBox(self)
         combo.addItems(options)
+        combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         combo.setToolTip(tooltip)
-        row.addWidget(combo)
 
-        self.section.add_layout(row)
+        r = self._row_idx
+        self._row_idx += 1
+        self._grid.addWidget(lbl, r, 0)
+        self._grid.addWidget(combo, r, 1)
         return lbl, combo
 
     def sync_from_settings(self) -> None:

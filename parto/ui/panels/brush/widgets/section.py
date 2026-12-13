@@ -7,7 +7,7 @@ Author & Maintainer: Ali Kamrani (علی کامرانی)
 
 from __future__ import annotations
 from typing import Optional
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, Signal, QSize, QEvent
 from PySide6.QtWidgets import (
     QWidget,
     QVBoxLayout,
@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
 )
 from parto.themes.manager import get_theme_manager
+from parto.resources.icons import get_parto_icon
 
 
 class CollapsibleSection(QWidget):
@@ -37,7 +38,7 @@ class CollapsibleSection(QWidget):
         self._collapsed = collapsed
 
         main_layout = QVBoxLayout(self)
-        main_layout.setContentsMargins(0, 4, 0, 4)
+        main_layout.setContentsMargins(0, 2, 0, 2)
         main_layout.setSpacing(6)
 
         # Header bar
@@ -45,27 +46,29 @@ class CollapsibleSection(QWidget):
         self.header.setObjectName("SectionHeader")
         self.header.setCursor(Qt.PointingHandCursor)
         header_layout = QHBoxLayout(self.header)
-        header_layout.setContentsMargins(6, 4, 6, 4)
+        header_layout.setContentsMargins(8, 5, 8, 5)
         header_layout.setSpacing(6)
 
         self.btn_toggle = QToolButton(self.header)
-        self.btn_toggle.setText("▾" if not collapsed else "▸")
-        self.btn_toggle.setFixedSize(16, 16)
-        self.btn_toggle.setStyleSheet("border: none; background: transparent; font-size: 10px; font-weight: bold;")
+        self.btn_toggle.setObjectName("SectionToggleBtn")
+        self.btn_toggle.setFixedSize(18, 18)
+        self.btn_toggle.setIconSize(QSize(13, 13))
+        self.btn_toggle.setAutoRaise(True)
         self.btn_toggle.clicked.connect(self.toggle)
         header_layout.addWidget(self.btn_toggle)
 
         self.lbl_title = QLabel(title.upper(), self.header)
-        self.lbl_title.setStyleSheet("font-size: 11px; font-weight: 700; letter-spacing: 0.5px;")
-        header_layout.addWidget(self.lbl_title)
+        self.lbl_title.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self.lbl_title.setMinimumWidth(0)
+        self.lbl_title.setWordWrap(False)
+        header_layout.addWidget(self.lbl_title, 1)
 
-        header_layout.addStretch()
         main_layout.addWidget(self.header)
 
         # Content container
         self.content_widget = QWidget(self)
         self.content_layout = QVBoxLayout(self.content_widget)
-        self.content_layout.setContentsMargins(8, 0, 8, 4)
+        self.content_layout.setContentsMargins(6, 2, 6, 4)
         self.content_layout.setSpacing(8)
         main_layout.addWidget(self.content_widget)
 
@@ -76,6 +79,11 @@ class CollapsibleSection(QWidget):
         self._apply_theme()
         get_theme_manager().theme_changed.connect(lambda _: self._apply_theme())
 
+    def changeEvent(self, event) -> None:
+        if event.type() in (QEvent.LayoutDirectionChange, QEvent.PaletteChange):
+            self._update_toggle_icon()
+        super().changeEvent(event)
+
     def _on_header_clicked(self, event) -> None:
         if event.button() == Qt.LeftButton:
             self.toggle()
@@ -85,7 +93,7 @@ class CollapsibleSection(QWidget):
 
     def set_collapsed(self, collapsed: bool) -> None:
         self._collapsed = collapsed
-        self.btn_toggle.setText("▸" if collapsed else "▾")
+        self._update_toggle_icon()
         self.content_widget.setVisible(not collapsed)
         self.toggled.emit(collapsed)
 
@@ -102,25 +110,43 @@ class CollapsibleSection(QWidget):
     def add_layout(self, layout: QHBoxLayout | QVBoxLayout) -> None:
         self.content_layout.addLayout(layout)
 
+    def _update_toggle_icon(self) -> None:
+        pal = get_theme_manager().get_palette()
+        icon_col = pal.get("text_secondary", pal.get("text_muted", "#a1a1aa"))
+        if not self._collapsed:
+            icon_name = "chevron-down"
+        elif self.isRightToLeft():
+            icon_name = "chevron-left"
+        else:
+            icon_name = "chevron-right"
+        self.btn_toggle.setIcon(get_parto_icon(icon_name, icon_col, size=13))
+
     def _apply_theme(self) -> None:
         pal = get_theme_manager().get_palette()
         border = pal.get("border_subtle", "#27272a")
-        text_muted = pal.get("text_muted", "#a1a1aa")
+        text_muted = pal.get("text_secondary", pal.get("text_muted", "#a1a1aa"))
         sunken = pal.get("surface_sunken", "#18181b")
 
         self.header.setStyleSheet(f"""
             QFrame#SectionHeader {{
                 background-color: {sunken};
                 border: 1px solid {border};
-                border-radius: 4px;
+                border-radius: 5px;
             }}
             QFrame#SectionHeader:hover {{
                 border-color: {pal.get('border', '#3f3f46')};
             }}
             QLabel {{
                 color: {text_muted};
+                font-size: 11px;
+                font-weight: 700;
+                letter-spacing: 0.4px;
+                background: transparent;
             }}
-            QToolButton {{
-                color: {text_muted};
+            QToolButton#SectionToggleBtn {{
+                border: none;
+                background: transparent;
+                padding: 0px;
             }}
         """)
+        self._update_toggle_icon()

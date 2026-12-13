@@ -10,7 +10,7 @@ Author: Ali Kamrani (MRThugh)
 from __future__ import annotations
 import math
 from typing import Tuple, Optional, List
-from PySide6.QtCore import Qt, Signal, QRectF
+from PySide6.QtCore import Qt, Signal, QRectF, QSize
 from PySide6.QtGui import QColor, QPainter, QBrush, QPen, QRadialGradient
 from PySide6.QtWidgets import (
     QWidget,
@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
 )
 from parto.themes.manager import get_theme_manager
+from parto.resources.icons import get_parto_icon
 from parto.localization import t
 
 
@@ -197,7 +198,7 @@ class BrushBar(QWidget):
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
         self.setObjectName("BrushBar")
-        self.setFixedHeight(40)
+        self.setMinimumHeight(40)
 
         self._color: Tuple[int, int, int, int] = (0, 0, 0, 255)
         self._bg_color: Tuple[int, int, int, int] = (255, 255, 255, 255)
@@ -264,16 +265,16 @@ class BrushBar(QWidget):
         actions_layout.setSpacing(2)
 
         self.swap_btn = QToolButton(self)
-        self.swap_btn.setText("⇄")
-        self.swap_btn.setFixedSize(20, 20)
+        self.swap_btn.setFixedSize(22, 22)
+        self.swap_btn.setIconSize(QSize(13, 13))
         self.swap_btn.setCursor(Qt.PointingHandCursor)
         self.swap_btn.setToolTip(t("brush.bar.swap_colors", default="Swap Foreground / Background Colors (X)"))
         self.swap_btn.clicked.connect(self._on_swap_colors)
         actions_layout.addWidget(self.swap_btn)
 
         self.reset_btn = QToolButton(self)
-        self.reset_btn.setText("D")
-        self.reset_btn.setFixedSize(20, 20)
+        self.reset_btn.setFixedSize(22, 22)
+        self.reset_btn.setIconSize(QSize(13, 13))
         self.reset_btn.setCursor(Qt.PointingHandCursor)
         self.reset_btn.setToolTip(t("brush.bar.reset_colors", default="Reset to Default Black / White (D)"))
         self.reset_btn.clicked.connect(self._on_reset_colors)
@@ -326,8 +327,8 @@ class BrushBar(QWidget):
         self.spin_size.setRange(1, 500)
         self.spin_size.setValue(8)
         self.spin_size.setSuffix(" px")
-        self.spin_size.setFixedWidth(76)
-        self.spin_size.setAlignment(Qt.AlignRight)
+        self.spin_size.setFixedWidth(max(72, self.spin_size.fontMetrics().horizontalAdvance("500 px") + 40))
+        self.spin_size.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         size_layout.addWidget(self.spin_size)
 
         self.slider_size.valueChanged.connect(self._on_size_slider_changed)
@@ -357,8 +358,8 @@ class BrushBar(QWidget):
         self.spin_opacity.setRange(1, 100)
         self.spin_opacity.setValue(100)
         self.spin_opacity.setSuffix(" %")
-        self.spin_opacity.setFixedWidth(76)
-        self.spin_opacity.setAlignment(Qt.AlignRight)
+        self.spin_opacity.setFixedWidth(max(70, self.spin_opacity.fontMetrics().horizontalAdvance("100 %") + 40))
+        self.spin_opacity.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         dynamics_layout.addWidget(self.spin_opacity)
 
         self.slider_opacity.valueChanged.connect(self._on_opacity_slider_changed)
@@ -381,8 +382,8 @@ class BrushBar(QWidget):
         self.spin_hardness.setRange(0, 100)
         self.spin_hardness.setValue(80)
         self.spin_hardness.setSuffix(" %")
-        self.spin_hardness.setFixedWidth(76)
-        self.spin_hardness.setAlignment(Qt.AlignRight)
+        self.spin_hardness.setFixedWidth(max(70, self.spin_hardness.fontMetrics().horizontalAdvance("100 %") + 40))
+        self.spin_hardness.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         dynamics_layout.addWidget(self.spin_hardness)
 
         self.slider_hardness.valueChanged.connect(self._on_hardness_slider_changed)
@@ -615,6 +616,9 @@ class BrushBar(QWidget):
 
         for sep in self._separators:
             sep.setStyleSheet(f"background-color: {border};")
+
+        self.swap_btn.setIcon(get_parto_icon("swap", text, size=13))
+        self.reset_btn.setIcon(get_parto_icon("reset", text, size=13))
 
         self._update_color_chip()
         self._sync_preview()

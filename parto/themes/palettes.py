@@ -23,11 +23,7 @@ def _ensure_svg_file(path: str, svg_content: str) -> bool:
         return False
 
 
-def get_spinbox_arrow_icons(theme_key: str, palette: Dict[str, str]) -> Dict[str, str]:
-    """
-    Ensure resolution-independent SVG arrow icons for QSpinBox / QDoubleSpinBox exist and return paths.
-    Falls back to user temp cache if package assets directory is read-only.
-    """
+def _get_asset_cache_dir() -> str:
     global _ASSET_CACHE_DIR
     if _ASSET_CACHE_DIR is None:
         base = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "resources", "assets"))
@@ -40,7 +36,27 @@ def get_spinbox_arrow_icons(theme_key: str, palette: Dict[str, str]) -> Dict[str
             except OSError:
                 _ASSET_CACHE_DIR = os.path.join(tempfile.gettempdir(), "parto_assets")
                 os.makedirs(_ASSET_CACHE_DIR, exist_ok=True)
+    return _ASSET_CACHE_DIR
 
+
+def _resolve_svg_specs(specs: Dict[str, tuple[str, str]]) -> Dict[str, str]:
+    cache_dir = _get_asset_cache_dir()
+    result: Dict[str, str] = {}
+    fallback_dir = os.path.join(tempfile.gettempdir(), "parto_assets")
+    for key, (filename, svg) in specs.items():
+        candidate = os.path.join(cache_dir, filename)
+        if not _ensure_svg_file(candidate, svg):
+            candidate = os.path.join(fallback_dir, filename)
+            _ensure_svg_file(candidate, svg)
+        result[key] = candidate.replace(os.sep, "/")
+    return result
+
+
+def get_spinbox_arrow_icons(theme_key: str, palette: Dict[str, str]) -> Dict[str, str]:
+    """
+    Ensure resolution-independent SVG arrow icons for QSpinBox / QDoubleSpinBox exist and return paths.
+    Falls back to user temp cache if package assets directory is read-only.
+    """
     text_color = palette.get("text", "#f4f4f5")
     muted_color = palette.get("text_muted", "#71717a")
 
@@ -50,17 +66,31 @@ def get_spinbox_arrow_icons(theme_key: str, palette: Dict[str, str]) -> Dict[str
         "up_disabled": (f"spin_up_disabled_{theme_key}.svg", f'<svg xmlns="http://www.w3.org/2000/svg" width="8" height="5" viewBox="0 0 8 5"><polygon points="4,0 0,5 8,5" fill="{muted_color}"/></svg>'),
         "down_disabled": (f"spin_down_disabled_{theme_key}.svg", f'<svg xmlns="http://www.w3.org/2000/svg" width="8" height="5" viewBox="0 0 8 5"><polygon points="4,5 0,0 8,0" fill="{muted_color}"/></svg>'),
     }
+    return _resolve_svg_specs(specs)
 
-    result: Dict[str, str] = {}
-    fallback_dir = os.path.join(tempfile.gettempdir(), "parto_assets")
-    for key, (filename, svg) in specs.items():
-        candidate = os.path.join(_ASSET_CACHE_DIR, filename)
-        if not _ensure_svg_file(candidate, svg):
-            candidate = os.path.join(fallback_dir, filename)
-            _ensure_svg_file(candidate, svg)
-        result[key] = candidate.replace(os.sep, "/")
 
-    return result
+def get_dock_chrome_icons(theme_key: str, palette: Dict[str, str]) -> Dict[str, str]:
+    """
+    Ensure themed SVG close/float icons for QDockWidget titlebar buttons exist and return paths.
+    """
+    sec_color = palette.get("text_secondary", palette.get("text_muted", "#a1a1aa"))
+    specs = {
+        "dock_close": (
+            f"dock_close_{theme_key}.svg",
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 12 12">'
+            f'<line x1="3" y1="3" x2="9" y2="9" stroke="{sec_color}" stroke-width="1.5" stroke-linecap="round"/>'
+            f'<line x1="9" y1="3" x2="3" y2="9" stroke="{sec_color}" stroke-width="1.5" stroke-linecap="round"/>'
+            f'</svg>',
+        ),
+        "dock_float": (
+            f"dock_float_{theme_key}.svg",
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 12 12">'
+            f'<rect x="2.5" y="4" width="5.5" height="5.5" rx="1" fill="none" stroke="{sec_color}" stroke-width="1.2"/>'
+            f'<path d="M4.5 4V2.5h5v5H8" fill="none" stroke="{sec_color}" stroke-width="1.2" stroke-linecap="round"/>'
+            f'</svg>',
+        ),
+    }
+    return _resolve_svg_specs(specs)
 
 THEME_PALETTES: Dict[str, Dict[str, str]] = {
     "dark": {
@@ -80,6 +110,9 @@ THEME_PALETTES: Dict[str, Dict[str, str]] = {
         "primary_pressed": "#075985",
         "primary_text": "#ffffff",
         "accent": "#38bdf8",
+        "success": "#16a34a",
+        "success_hover": "#15803d",
+        "warning": "#d97706",
         "danger": "#ef4444",
         "danger_hover": "#dc2626",
         "icon_color": "#e4e4e7",
@@ -106,6 +139,9 @@ THEME_PALETTES: Dict[str, Dict[str, str]] = {
         "primary_pressed": "#075985",
         "primary_text": "#ffffff",
         "accent": "#0ea5e9",
+        "success": "#16a34a",
+        "success_hover": "#15803d",
+        "warning": "#d97706",
         "danger": "#ef4444",
         "danger_hover": "#dc2626",
         "icon_color": "#27272a",
@@ -132,6 +168,9 @@ THEME_PALETTES: Dict[str, Dict[str, str]] = {
         "primary_pressed": "#1d4ed8",
         "primary_text": "#ffffff",
         "accent": "#60a5fa",
+        "success": "#22c55e",
+        "success_hover": "#16a34a",
+        "warning": "#f59e0b",
         "danger": "#f87171",
         "danger_hover": "#ef4444",
         "icon_color": "#dce3ee",
@@ -158,6 +197,9 @@ THEME_PALETTES: Dict[str, Dict[str, str]] = {
         "primary_pressed": "#4338ca",
         "primary_text": "#ffffff",
         "accent": "#818cf8",
+        "success": "#10b981",
+        "success_hover": "#059669",
+        "warning": "#f59e0b",
         "danger": "#f43f5e",
         "danger_hover": "#e11d48",
         "icon_color": "#e2e8f0",
@@ -174,16 +216,19 @@ THEME_PALETTES: Dict[str, Dict[str, str]] = {
         "surface_raised": "#434c5e",
         "surface_sunken": "#242933",
         "border": "#4c566a",
-        "border_subtle": "#3b4252",
+        "border_subtle": "#434c5e",
         "border_focus": "#88c0d0",
         "text": "#eceff4",
         "text_secondary": "#d8dee9",
-        "text_muted": "#4c566a",
+        "text_muted": "#8893a7",
         "primary": "#88c0d0",
         "primary_hover": "#81a1c1",
         "primary_pressed": "#5e81ac",
         "primary_text": "#2e3440",
         "accent": "#8fbcbb",
+        "success": "#a3be8c",
+        "success_hover": "#8fae76",
+        "warning": "#ebcb8b",
         "danger": "#bf616a",
         "danger_hover": "#d08770",
         "icon_color": "#eceff4",
@@ -202,6 +247,7 @@ def get_theme_stylesheet(theme_key: str = "dark") -> str:
     """
     p = THEME_PALETTES.get(theme_key, THEME_PALETTES["dark"])
     arrows = get_spinbox_arrow_icons(theme_key, p)
+    dock_icons = get_dock_chrome_icons(theme_key, p)
 
     return f"""
     /* === BASE WINDOW & DIALOGS === */
@@ -209,6 +255,14 @@ def get_theme_stylesheet(theme_key: str = "dark") -> str:
         background-color: {p["bg"]};
         color: {p["text"]};
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    }}
+    QMainWindow::separator {{
+        background-color: {p["border_subtle"]};
+        width: 3px;
+        height: 3px;
+    }}
+    QMainWindow::separator:hover {{
+        background-color: {p["primary"]};
     }}
 
     /* === MENU BAR & MENUS === */
@@ -288,7 +342,8 @@ def get_theme_stylesheet(theme_key: str = "dark") -> str:
         border: 1px solid {p["primary_hover"]};
     }}
     QToolButton:disabled {{
-        opacity: 0.4;
+        color: {p["text_muted"]};
+        background-color: transparent;
     }}
 
     /* === STATUS BAR === */
@@ -296,16 +351,17 @@ def get_theme_stylesheet(theme_key: str = "dark") -> str:
         background-color: {p["surface"]};
         color: {p["text_secondary"]};
         border-top: 1px solid {p["border"]};
-        min-height: 24px;
-        padding: 0 4px;
+        min-height: 26px;
+        padding: 2px 6px;
     }}
     QStatusBar::item {{
         border: none;
-        padding: 0 4px;
+        padding: 0 2px;
     }}
     QStatusBar QLabel {{
         color: {p["text_secondary"]};
         font-size: 11px;
+        background-color: transparent;
     }}
 
     /* === BUTTONS === */
@@ -314,7 +370,7 @@ def get_theme_stylesheet(theme_key: str = "dark") -> str:
         color: {p["text"]};
         border: 1px solid {p["border"]};
         border-radius: 5px;
-        padding: 5px 14px;
+        padding: 5px 12px;
         font-weight: 500;
         min-height: 20px;
     }}
@@ -336,12 +392,22 @@ def get_theme_stylesheet(theme_key: str = "dark") -> str:
         background-color: {p["primary"]};
         color: {p["primary_text"]};
         border: 1px solid {p["primary_hover"]};
+        font-weight: 600;
     }}
     QPushButton#PrimaryAction:hover {{
         background-color: {p["primary_hover"]};
     }}
     QPushButton#PrimaryAction:pressed {{
         background-color: {p["primary_pressed"]};
+    }}
+    QPushButton#SuccessAction {{
+        background-color: {p["success"]};
+        color: #ffffff;
+        border: 1px solid {p["success_hover"]};
+        font-weight: 600;
+    }}
+    QPushButton#SuccessAction:hover {{
+        background-color: {p["success_hover"]};
     }}
     QPushButton#DangerAction {{
         background-color: {p["danger"]};
@@ -353,19 +419,19 @@ def get_theme_stylesheet(theme_key: str = "dark") -> str:
     }}
 
     /* === INPUTS & CONTROLS === */
-    QLineEdit, QComboBox {{
+    QLineEdit, QComboBox, QPlainTextEdit, QTextEdit {{
         background-color: {p["surface"]};
         color: {p["text"]};
         border: 1px solid {p["border"]};
-        border-radius: 4px;
+        border-radius: 5px;
         padding: 4px 8px;
         selection-background-color: {p["primary"]};
         selection-color: {p["primary_text"]};
     }}
-    QLineEdit:focus, QComboBox:focus {{
+    QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus, QTextEdit:focus {{
         border: 1px solid {p["border_focus"]};
     }}
-    QLineEdit:disabled, QComboBox:disabled {{
+    QLineEdit:disabled, QComboBox:disabled, QPlainTextEdit:disabled, QTextEdit:disabled {{
         background-color: {p["surface_sunken"]};
         color: {p["text_muted"]};
         border-color: {p["border_subtle"]};
@@ -383,6 +449,14 @@ def get_theme_stylesheet(theme_key: str = "dark") -> str:
         padding: 4px;
         border-radius: 4px;
     }}
+    QCheckBox, QRadioButton {{
+        color: {p["text"]};
+        spacing: 7px;
+        background-color: transparent;
+    }}
+    QCheckBox:disabled, QRadioButton:disabled {{
+        color: {p["text_muted"]};
+    }}
 
     /* === GLOBAL NUMERIC SPINNERS (QSpinBox & QDoubleSpinBox) === */
     QSpinBox, QDoubleSpinBox {{
@@ -390,10 +464,10 @@ def get_theme_stylesheet(theme_key: str = "dark") -> str:
         color: {p["text"]};
         border: 1px solid {p["border"]};
         border-radius: 4px;
-        padding-top: 3px;
-        padding-bottom: 3px;
-        padding-left: 6px;
-        padding-right: 22px;
+        padding-top: 2px;
+        padding-bottom: 2px;
+        padding-left: 5px;
+        padding-right: 20px;
         min-height: 22px;
         selection-background-color: {p["primary"]};
         selection-color: {p["primary_text"]};
@@ -411,7 +485,7 @@ def get_theme_stylesheet(theme_key: str = "dark") -> str:
     QSpinBox::up-button, QDoubleSpinBox::up-button {{
         subcontrol-origin: border;
         subcontrol-position: top right;
-        width: 18px;
+        width: 17px;
         border-left: 1px solid {p["border_subtle"]};
         border-bottom: 1px solid {p["border_subtle"]};
         border-top-right-radius: 3px;
@@ -443,7 +517,7 @@ def get_theme_stylesheet(theme_key: str = "dark") -> str:
     QSpinBox::down-button, QDoubleSpinBox::down-button {{
         subcontrol-origin: border;
         subcontrol-position: bottom right;
-        width: 18px;
+        width: 17px;
         border-left: 1px solid {p["border_subtle"]};
         border-bottom-right-radius: 3px;
         background-color: {p["surface_raised"]};
@@ -492,21 +566,71 @@ def get_theme_stylesheet(theme_key: str = "dark") -> str:
         border: 1px solid {p["primary"]};
     }}
 
-    /* === DOCK WIDGETS === */
+    /* === DOCK WIDGETS & TABBED PANELS === */
     QDockWidget {{
         color: {p["text"]};
-        titlebar-close-icon: url(none);
-        titlebar-normal-icon: url(none);
+        titlebar-close-icon: url({dock_icons["dock_close"]});
+        titlebar-normal-icon: url({dock_icons["dock_float"]});
     }}
     QDockWidget::title {{
         background-color: {p["surface"]};
         border-bottom: 1px solid {p["border"]};
-        padding: 6px 8px;
+        padding: 7px 10px;
         font-weight: 600;
         font-size: 12px;
     }}
+    QDockWidget::close-button, QDockWidget::float-button {{
+        border: 1px solid transparent;
+        border-radius: 4px;
+        padding: 2px;
+        background-color: transparent;
+    }}
+    QDockWidget::close-button:hover, QDockWidget::float-button:hover {{
+        background-color: {p["surface_raised"]};
+        border-color: {p["border"]};
+    }}
+    QTabWidget::pane {{
+        border: 1px solid {p["border"]};
+        border-radius: 6px;
+        background-color: {p["bg"]};
+        top: -1px;
+    }}
+    QTabBar {{
+        background-color: transparent;
+    }}
+    QTabBar::tab {{
+        background-color: {p["surface_sunken"]};
+        color: {p["text_secondary"]};
+        border: 1px solid {p["border_subtle"]};
+        padding: 6px 12px;
+        margin-right: 2px;
+        border-top-left-radius: 5px;
+        border-top-right-radius: 5px;
+        font-size: 11px;
+        font-weight: 500;
+        min-width: 54px;
+    }}
+    QTabBar::tab:hover {{
+        background-color: {p["surface_raised"]};
+        color: {p["text"]};
+    }}
+    QTabBar::tab:selected {{
+        background-color: {p["surface"]};
+        color: {p["text"]};
+        border: 1px solid {p["border"]};
+        border-bottom: 2px solid {p["primary"]};
+        font-weight: 600;
+    }}
+    QMainWindow QTabBar::tab {{
+        padding: 5px 10px;
+        min-width: 48px;
+    }}
 
-    /* === SCROLL BARS === */
+    /* === SCROLL AREAS & SCROLL BARS === */
+    QScrollArea {{
+        background-color: transparent;
+        border: none;
+    }}
     QScrollBar:vertical {{
         background-color: {p["bg"]};
         width: 10px;
@@ -542,14 +666,37 @@ def get_theme_stylesheet(theme_key: str = "dark") -> str:
         width: 0px;
     }}
 
+    /* === PROGRESS BAR === */
+    QProgressBar {{
+        background-color: {p["surface_sunken"]};
+        border: 1px solid {p["border_subtle"]};
+        border-radius: 3px;
+        text-align: center;
+    }}
+    QProgressBar::chunk {{
+        background-color: {p["primary"]};
+        border-radius: 2px;
+    }}
+
     /* === LISTS & TABLES === */
-    QListWidget, QListView, QTableView {{
+    QListWidget, QListView, QTableView, QTableWidget {{
         background-color: {p["surface"]};
         color: {p["text"]};
         border: 1px solid {p["border"]};
         border-radius: 5px;
         outline: none;
         padding: 2px;
+        gridline-color: {p["border_subtle"]};
+    }}
+    QHeaderView::section {{
+        background-color: {p["surface_sunken"]};
+        color: {p["text_secondary"]};
+        border: none;
+        border-right: 1px solid {p["border_subtle"]};
+        border-bottom: 1px solid {p["border"]};
+        padding: 5px 8px;
+        font-weight: 600;
+        font-size: 11px;
     }}
     QListWidget::item {{
         padding: 5px 8px;
@@ -565,7 +712,12 @@ def get_theme_stylesheet(theme_key: str = "dark") -> str:
         background-color: {p["surface_sunken"]};
     }}
 
-    /* === TOAST WIDGET === */
+    /* === WELCOME CARD & TOAST WIDGET === */
+    QFrame#WelcomeCard {{
+        background-color: {p["surface"]};
+        border: 1px solid {p["border"]};
+        border-radius: 12px;
+    }}
     QWidget#ToastWidget {{
         background-color: {p["surface"]};
         color: {p["text"]};
@@ -584,6 +736,7 @@ def get_theme_stylesheet(theme_key: str = "dark") -> str:
     QWidget#CropBar QLabel, QWidget#BrushBar QLabel {{
         color: {p["text"]};
         font-weight: 500;
+        background-color: transparent;
     }}
 
     /* === TOOLTIPS === */

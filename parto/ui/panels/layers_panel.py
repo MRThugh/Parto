@@ -18,6 +18,8 @@ from PySide6.QtWidgets import (
     QLabel,
     QSlider,
     QToolButton,
+    QFrame,
+    QSizePolicy,
 )
 from parto.editor.document import Document
 from parto.resources.icons import get_parto_icon
@@ -41,57 +43,77 @@ class LayerItemWidget(QWidget):
         self.doc_idx = doc_idx
         self.visible_state = visible
         self.on_toggle_vis = on_toggle_vis
+        self._full_name = name
+        self.setMinimumHeight(28)
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(4, 2, 6, 2)
+        layout.setContentsMargins(6, 2, 8, 2)
         layout.setSpacing(8)
 
         # Visibility Toggle Button (Vector Eye / Eye-off)
         self.vis_btn = QToolButton(self)
         self.vis_btn.setFixedSize(22, 22)
+        self.vis_btn.setIconSize(QSize(15, 15))
         self.vis_btn.setAutoRaise(True)
         self.vis_btn.setCursor(Qt.PointingHandCursor)
         self.vis_btn.setToolTip(t("panel.layers.toggle_vis", default="Toggle Layer Visibility"))
-        self._update_eye_icon()
         self.vis_btn.clicked.connect(self._on_vis_clicked)
         layout.addWidget(self.vis_btn)
 
-        # Layer Name Label
+        # Layer Name Label (elides gracefully without pushing opacity readout off-row)
         self.name_label = QLabel(name, self)
-        self.name_label.setStyleSheet("font-size: 13px; font-weight: 500;")
-        layout.addWidget(self.name_label)
-
-        layout.addStretch()
+        self.name_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.name_label.setMinimumWidth(0)
+        layout.addWidget(self.name_label, 1)
 
         # Opacity indicator if < 100%
         self.pct_label = QLabel(self)
-        self.pct_label.setStyleSheet("font-size: 11px; opacity: 0.6;")
+        self.pct_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         layout.addWidget(self.pct_label)
+
+        self.apply_theme()
         self.update_row(doc_idx, name, visible, opacity)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._update_elided_name()
+
+    def _update_elided_name(self) -> None:
+        avail = max(40, self.name_label.width()) if self.name_label.width() > 0 else 140
+        elided = self.name_label.fontMetrics().elidedText(self._full_name, Qt.ElideRight, avail)
+        self.name_label.setText(elided)
 
     def update_row(self, doc_idx: int, name: str, visible: bool, opacity: float) -> None:
         self.doc_idx = doc_idx
-        self.name_label.setText(name)
+        self._full_name = name
+        self.name_label.setToolTip(name)
+        self._update_elided_name()
         if self.visible_state != visible:
             self.visible_state = visible
-            self._update_eye_icon()
+        self._update_eye_icon()
         if opacity < 0.999:
             self.pct_label.setText(f"{int(round(opacity * 100))}%")
             self.pct_label.show()
         else:
             self.pct_label.hide()
 
+    def apply_theme(self) -> None:
+        pal = get_theme_manager().get_palette()
+        text_col = pal.get("text", "#f4f4f5")
+        text_sec = pal.get("text_secondary", pal.get("text_muted", "#a1a1aa"))
+        self.name_label.setStyleSheet(f"font-size: 12px; font-weight: 500; color: {text_col}; background: transparent;")
+        self.pct_label.setStyleSheet(f"font-size: 11px; color: {text_sec}; background: transparent;")
+        self._update_eye_icon()
+
     def retranslate_ui(self):
         self.vis_btn.setToolTip(t("panel.layers.toggle_vis", default="Toggle Layer Visibility"))
 
     def _update_eye_icon(self):
+        pal = get_theme_manager().get_palette()
         icon_color = get_theme_manager().get_icon_color()
+        dim_color = pal.get("icon_dim", pal.get("text_muted", "#71717a"))
         icon_name = "eye" if self.visible_state else "eye-off"
-        # If hidden, make icon slightly dimmed
-        if not self.visible_state:
-            self.vis_btn.setIcon(get_parto_icon(icon_name, "#71717a", 16))
-        else:
-            self.vis_btn.setIcon(get_parto_icon(icon_name, icon_color, 16))
+        self.vis_btn.setIcon(get_parto_icon(icon_name, icon_color if self.visible_state else dim_color, 15))
 
     def _on_vis_clicked(self):
         self.on_toggle_vis(self.doc_idx, not self.visible_state)
@@ -119,10 +141,11 @@ class LayersDock(QDockWidget):
         container = QWidget(self)
         layout = QVBoxLayout(container)
         layout.setContentsMargins(10, 10, 10, 10)
-        layout.setSpacing(10)
+        layout.setSpacing(8)
 
         # Opacity Control Row
         op_layout = QHBoxLayout()
+        op_layout.setSpacing(8)
         self.op_lbl = QLabel(t("panel.layers.opacity", default="Opacity:"), self)
         self.op_lbl.setStyleSheet("font-size: 12px; font-weight: 500;")
         op_layout.addWidget(self.op_lbl)
@@ -134,81 +157,106 @@ class LayersDock(QDockWidget):
         self.opacity_slider.sliderPressed.connect(self._on_opacity_slider_pressed)
         self.opacity_slider.valueChanged.connect(self._on_opacity_slider_changed)
         self.opacity_slider.sliderReleased.connect(self._on_opacity_slider_released)
-        op_layout.addWidget(self.opacity_slider)
+        op_layout.addWidget(self.opacity_slider, 1)
 
         self.opacity_label = QLabel("100%", self)
-        self.opacity_label.setFixedWidth(40)
-        self.opacity_label.setStyleSheet("font-size: 11px;")
+        self.opacity_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.opacity_label.setFixedWidth(max(38, self.opacity_label.fontMetrics().horizontalAdvance("100%") + 8))
+        self.opacity_label.setStyleSheet("font-size: 11px; font-weight: 600;")
         op_layout.addWidget(self.opacity_label)
         layout.addLayout(op_layout)
 
         # Layers List (Displayed top-to-bottom: index N-1 down to 0)
         self.layer_list = QListWidget(self)
         self.layer_list.setObjectName("LayersList")
+        self.layer_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.layer_list.currentRowChanged.connect(self._on_list_row_changed)
-        layout.addWidget(self.layer_list)
+        layout.addWidget(self.layer_list, 1)
 
         # Bottom Action Bar
         btn_layout = QHBoxLayout()
+        btn_layout.setContentsMargins(0, 2, 0, 0)
         btn_layout.setSpacing(4)
 
-        icon_color = get_theme_manager().get_icon_color()
+        def _make_action_btn(tooltip_text: str, slot) -> QToolButton:
+            btn = QToolButton(self)
+            btn.setFixedSize(26, 26)
+            btn.setIconSize(QSize(16, 16))
+            btn.setAutoRaise(True)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setToolTip(tooltip_text)
+            btn.clicked.connect(slot)
+            return btn
 
-        self.add_btn = QToolButton(self)
-        self.add_btn.setIcon(get_parto_icon("layer-add", icon_color, 18))
-        self.add_btn.setToolTip(t("action.layer.new", default="Add New Layer"))
-        self.add_btn.clicked.connect(self._on_add_layer)
+        self.add_btn = _make_action_btn(t("action.layer.new", default="Add New Layer"), self._on_add_layer)
         btn_layout.addWidget(self.add_btn)
 
-        self.dup_btn = QToolButton(self)
-        self.dup_btn.setIcon(get_parto_icon("layer-duplicate", icon_color, 18))
-        self.dup_btn.setToolTip(t("action.layer.duplicate", default="Duplicate Active Layer"))
-        self.dup_btn.clicked.connect(self._on_duplicate_layer)
+        self.dup_btn = _make_action_btn(t("action.layer.duplicate", default="Duplicate Active Layer"), self._on_duplicate_layer)
         btn_layout.addWidget(self.dup_btn)
 
-        self.del_btn = QToolButton(self)
-        self.del_btn.setIcon(get_parto_icon("layer-delete", "#ef4444", 18))
-        self.del_btn.setToolTip(t("action.layer.delete", default="Delete Active Layer"))
-        self.del_btn.clicked.connect(self._on_delete_layer)
+        self.del_btn = _make_action_btn(t("action.layer.delete", default="Delete Active Layer"), self._on_delete_layer)
         btn_layout.addWidget(self.del_btn)
 
-        btn_layout.addSpacing(8)
+        self._bar_sep = QFrame(self)
+        self._bar_sep.setFrameShape(QFrame.VLine)
+        self._bar_sep.setFixedWidth(1)
+        self._bar_sep.setFixedHeight(16)
+        btn_layout.addSpacing(2)
+        btn_layout.addWidget(self._bar_sep)
+        btn_layout.addSpacing(2)
 
-        self.up_btn = QToolButton(self)
-        self.up_btn.setIcon(get_parto_icon("layer-up", icon_color, 18))
-        self.up_btn.setToolTip(t("action.layer.move_up", default="Move Layer Up"))
-        self.up_btn.clicked.connect(self.document.move_layer_up)
+        self.up_btn = _make_action_btn(t("action.layer.move_up", default="Move Layer Up"), self.document.move_layer_up)
         btn_layout.addWidget(self.up_btn)
 
-        self.down_btn = QToolButton(self)
-        self.down_btn.setIcon(get_parto_icon("layer-down", icon_color, 18))
-        self.down_btn.setToolTip(t("action.layer.move_down", default="Move Layer Down"))
-        self.down_btn.clicked.connect(self.document.move_layer_down)
+        self.down_btn = _make_action_btn(t("action.layer.move_down", default="Move Layer Down"), self.document.move_layer_down)
         btn_layout.addWidget(self.down_btn)
 
-        self.merge_btn = QToolButton(self)
-        self.merge_btn.setIcon(get_parto_icon("layer-merge", icon_color, 18))
-        self.merge_btn.setToolTip(t("action.layer.merge_down", default="Merge Down"))
-        self.merge_btn.clicked.connect(self.document.merge_down)
+        self.merge_btn = _make_action_btn(t("action.layer.merge_down", default="Merge Down"), self.document.merge_down)
         btn_layout.addWidget(self.merge_btn)
 
         btn_layout.addStretch()
         layout.addLayout(btn_layout)
 
         self.setWidget(container)
+        self._apply_theme_icons()
+
+    def _apply_theme_icons(self):
+        pal = get_theme_manager().get_palette()
+        icon_color = get_theme_manager().get_icon_color()
+        danger = pal.get("danger", "#ef4444")
+        border_subtle = pal.get("border_subtle", "#27272a")
+
+        self.add_btn.setIcon(get_parto_icon("layer-add", icon_color, 16))
+        self.dup_btn.setIcon(get_parto_icon("layer-duplicate", icon_color, 16))
+        self.del_btn.setIcon(get_parto_icon("layer-delete", danger, 16))
+        self.up_btn.setIcon(get_parto_icon("layer-up", icon_color, 16))
+        self.down_btn.setIcon(get_parto_icon("layer-down", icon_color, 16))
+        self.merge_btn.setIcon(get_parto_icon("layer-merge", icon_color, 16))
+        self._bar_sep.setStyleSheet(f"background-color: {border_subtle};")
 
     def _on_theme_changed(self, _: str):
-        icon_color = get_theme_manager().get_icon_color()
-        self.add_btn.setIcon(get_parto_icon("layer-add", icon_color, 18))
-        self.dup_btn.setIcon(get_parto_icon("layer-duplicate", icon_color, 18))
-        self.del_btn.setIcon(get_parto_icon("layer-delete", "#ef4444", 18))
-        self.up_btn.setIcon(get_parto_icon("layer-up", icon_color, 18))
-        self.down_btn.setIcon(get_parto_icon("layer-down", icon_color, 18))
-        self.merge_btn.setIcon(get_parto_icon("layer-merge", icon_color, 18))
+        self._apply_theme_icons()
+        for row in range(self.layer_list.count()):
+            item = self.layer_list.item(row)
+            widget = self.layer_list.itemWidget(item)
+            if isinstance(widget, LayerItemWidget):
+                widget.apply_theme()
         self.refresh_layers()
 
     def _on_toggle_visibility(self, doc_idx: int, new_visible: bool):
         self.document.set_layer_visible(doc_idx, new_visible)
+
+    def _update_action_states(self):
+        count = len(self.document.layers)
+        idx = self.document.active_layer_index
+        has_doc = self.document.has_image and count > 0
+        self.add_btn.setEnabled(has_doc)
+        self.dup_btn.setEnabled(has_doc)
+        self.del_btn.setEnabled(has_doc and count > 1)
+        self.up_btn.setEnabled(has_doc and idx < count - 1)
+        self.down_btn.setEnabled(has_doc and idx > 0)
+        self.merge_btn.setEnabled(has_doc and idx > 0)
+        self.opacity_slider.setEnabled(has_doc)
 
     def refresh_layers(self):
         """Synchronize list items from document layers, updating in-place when stack structure is unchanged."""
@@ -233,7 +281,7 @@ class LayersDock(QDockWidget):
             for doc_idx in reversed(range(len(layers))):
                 layer = layers[doc_idx]
                 item = QListWidgetItem(self.layer_list)
-                item.setSizeHint(QSize(180, 32))
+                item.setSizeHint(QSize(0, 32))
                 item.setData(Qt.UserRole, doc_idx)
                 item.setData(Qt.UserRole + 1, layer.id)
 
@@ -263,6 +311,7 @@ class LayersDock(QDockWidget):
             self.opacity_slider.blockSignals(False)
             self.opacity_label.setText(f"{pct}%")
 
+        self._update_action_states()
         self._updating = False
 
     def _on_list_row_changed(self, row: int):
@@ -289,6 +338,7 @@ class LayersDock(QDockWidget):
                 self.opacity_slider.blockSignals(False)
                 self.opacity_label.setText(f"{pct}%")
             self._updating = False
+        self._update_action_states()
 
     def _on_opacity_slider_pressed(self):
         pass

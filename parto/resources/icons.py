@@ -154,6 +154,44 @@ ICON_ALIASES: Dict[str, str] = {
     "palette": "shortcuts",
     "command_palette": "shortcuts",
     "command-palette": "shortcuts",
+
+    # View / Visibility Aliases
+    "zoom_reset": "zoom-actual",
+    "zoom-reset": "zoom-actual",
+    "eye_open": "eye",
+    "eye-open": "eye",
+    "eye_closed": "eye-off",
+    "eye-closed": "eye-off",
+
+    # Studio, Chat & Action Controls
+    "plus": "add",
+    "add_preset": "add",
+    "new_chat": "add",
+    "edit": "rename",
+    "pencil": "rename",
+    "trash": "layer-delete",
+    "delete": "layer-delete",
+    "remove": "layer-delete",
+    "broom": "clear",
+    "clear_chat": "clear",
+    "capabilities": "help",
+    "sparkles": "help",
+    "question": "help",
+    "paperclip": "attach",
+    "attachment": "attach",
+    "paper_plane": "send",
+    "confirm": "check",
+    "apply": "check",
+    "cancel": "close",
+    "dismiss": "close",
+    "refresh": "reset",
+    "retry": "reset",
+    "regenerate": "reset",
+    "swap_colors": "swap",
+    "more": "more-vertical",
+    "more_options": "more-vertical",
+    "new_document": "new",
+    "new-document": "new",
 }
 
 
@@ -588,6 +626,137 @@ def get_parto_icon(name: str, color_hex: str = "#e0e0e0", size: int = 24) -> QIc
             x2 = cx + ray_outer * math.cos(ang)
             y2 = cy + ray_outer * math.sin(ang)
             painter.drawLine(QPointF(x1, y1), QPointF(x2, y2))
+
+    elif canonical_name == "add":
+        cx, cy = s * 0.5, s * 0.5
+        d = s * 0.28
+        painter.drawLine(QPointF(cx - d, cy), QPointF(cx + d, cy))
+        painter.drawLine(QPointF(cx, cy - d), QPointF(cx, cy + d))
+
+    elif canonical_name == "rename":
+        # Geometric diagonal pencil
+        p1 = QPointF(pad + s * 0.04, s - pad - s * 0.04)
+        p2 = QPointF(pad + s * 0.08, s - pad - s * 0.24)
+        p3 = QPointF(s - pad - s * 0.16, pad + s * 0.04)
+        p4 = QPointF(s - pad - s * 0.04, pad + s * 0.16)
+        p5 = QPointF(pad + s * 0.24, s - pad - s * 0.08)
+        path = QPainterPath()
+        path.moveTo(p1)
+        path.lineTo(p2)
+        path.lineTo(p3)
+        path.lineTo(p4)
+        path.lineTo(p5)
+        path.closeSubpath()
+        painter.drawPath(path)
+
+    elif canonical_name == "clear":
+        # Clean list with slash/clear glyph
+        painter.drawLine(QPointF(pad, pad + s * 0.18), QPointF(s - pad - s * 0.14, pad + s * 0.18))
+        painter.drawLine(QPointF(pad, s * 0.5), QPointF(s - pad - s * 0.24, s * 0.5))
+        painter.drawLine(QPointF(pad, s - pad - s * 0.18), QPointF(s - pad - s * 0.34, s - pad - s * 0.18))
+        cx, cy = s - pad - s * 0.14, s - pad - s * 0.18
+        d = s * 0.13
+        painter.drawLine(QPointF(cx - d, cy - d), QPointF(cx + d, cy + d))
+        painter.drawLine(QPointF(cx + d, cy - d), QPointF(cx - d, cy + d))
+
+    elif canonical_name == "help":
+        # Four-point spark/capabilities star + secondary spark
+        cx, cy = s * 0.46, s * 0.52
+        r = s * 0.28
+        ir = s * 0.09
+        star = QPainterPath()
+        star.moveTo(cx, cy - r)
+        star.quadTo(cx + ir, cy - ir, cx + r, cy)
+        star.quadTo(cx + ir, cy + ir, cx, cy + r)
+        star.quadTo(cx - ir, cy + ir, cx - r, cy)
+        star.quadTo(cx - ir, cy - ir, cx, cy - r)
+        painter.drawPath(star)
+        sx, sy, sr = s - pad - s * 0.10, pad + s * 0.12, s * 0.10
+        painter.drawLine(QPointF(sx - sr, sy), QPointF(sx + sr, sy))
+        painter.drawLine(QPointF(sx, sy - sr), QPointF(sx, sy + sr))
+
+    elif canonical_name == "attach":
+        # Paperclip loop
+        path = QPainterPath()
+        x_mid = s * 0.5
+        path.moveTo(x_mid + s * 0.16, pad + s * 0.24)
+        path.lineTo(x_mid + s * 0.16, s - pad - s * 0.18)
+        path.arcTo(QRectF(x_mid - s * 0.16, s - pad - s * 0.34, s * 0.32, s * 0.32), 0, -180)
+        path.lineTo(x_mid - s * 0.16, pad + s * 0.16)
+        path.arcTo(QRectF(x_mid - s * 0.16, pad + s * 0.04, s * 0.22, s * 0.22), 180, -180)
+        path.lineTo(x_mid + s * 0.06, s - pad - s * 0.22)
+        painter.drawPath(path)
+
+    elif canonical_name == "send":
+        # Crisp paper-plane send icon
+        plane = QPainterPath()
+        plane.moveTo(pad, pad + s * 0.06)
+        plane.lineTo(s - pad, s * 0.5)
+        plane.lineTo(pad, s - pad - s * 0.06)
+        plane.lineTo(pad + s * 0.18, s * 0.5)
+        plane.closeSubpath()
+        painter.drawPath(plane)
+        painter.drawLine(QPointF(pad + s * 0.18, s * 0.5), QPointF(s - pad - s * 0.15, s * 0.5))
+
+    elif canonical_name == "check":
+        path = QPainterPath()
+        path.moveTo(pad + s * 0.05, s * 0.52)
+        path.lineTo(s * 0.42, s - pad - s * 0.08)
+        path.lineTo(s - pad - s * 0.04, pad + s * 0.08)
+        painter.drawPath(path)
+
+    elif canonical_name == "close":
+        painter.drawLine(QPointF(pad + s * 0.08, pad + s * 0.08), QPointF(s - pad - s * 0.08, s - pad - s * 0.08))
+        painter.drawLine(QPointF(s - pad - s * 0.08, pad + s * 0.08), QPointF(pad + s * 0.08, s - pad - s * 0.08))
+
+    elif canonical_name == "reset":
+        rect = QRectF(pad + s * 0.06, pad + s * 0.06, s - 2 * pad - s * 0.12, s - 2 * pad - s * 0.12)
+        painter.drawArc(rect, 35 * 16, 275 * 16)
+        ax, ay = pad + s * 0.18, pad + s * 0.22
+        ah = QPainterPath()
+        ah.moveTo(ax - s * 0.10, ay - s * 0.02)
+        ah.lineTo(ax, ay + s * 0.13)
+        ah.lineTo(ax + s * 0.14, ay + s * 0.02)
+        painter.drawPath(ah)
+
+    elif canonical_name == "swap":
+        y1 = s * 0.35
+        y2 = s * 0.65
+        painter.drawLine(QPointF(pad + s * 0.04, y1), QPointF(s - pad - s * 0.04, y1))
+        painter.drawLine(QPointF(s - pad - s * 0.18, y1 - s * 0.12), QPointF(s - pad - s * 0.04, y1))
+        painter.drawLine(QPointF(s - pad - s * 0.18, y1 + s * 0.12), QPointF(s - pad - s * 0.04, y1))
+        painter.drawLine(QPointF(pad + s * 0.04, y2), QPointF(s - pad - s * 0.04, y2))
+        painter.drawLine(QPointF(pad + s * 0.18, y2 - s * 0.12), QPointF(pad + s * 0.04, y2))
+        painter.drawLine(QPointF(pad + s * 0.18, y2 + s * 0.12), QPointF(pad + s * 0.04, y2))
+
+    elif canonical_name == "more-vertical":
+        painter.setBrush(QBrush(QColor(color_hex)))
+        painter.setPen(Qt.NoPen)
+        r_dot = max(1.3, s * 0.07)
+        cx = s * 0.5
+        for cy in (s * 0.25, s * 0.50, s * 0.75):
+            painter.drawEllipse(QPointF(cx, cy), r_dot, r_dot)
+
+    elif canonical_name == "chevron-down":
+        path = QPainterPath()
+        path.moveTo(pad + s * 0.08, s * 0.38)
+        path.lineTo(s * 0.5, s * 0.64)
+        path.lineTo(s - pad - s * 0.08, s * 0.38)
+        painter.drawPath(path)
+
+    elif canonical_name == "chevron-right":
+        path = QPainterPath()
+        path.moveTo(s * 0.38, pad + s * 0.08)
+        path.lineTo(s * 0.64, s * 0.5)
+        path.lineTo(s * 0.38, s - pad - s * 0.08)
+        painter.drawPath(path)
+
+    elif canonical_name == "chevron-left":
+        path = QPainterPath()
+        path.moveTo(s * 0.62, pad + s * 0.08)
+        path.lineTo(s * 0.36, s * 0.5)
+        path.lineTo(s * 0.62, s - pad - s * 0.08)
+        painter.drawPath(path)
 
     else:
         # Fallback icon for missing/unrecognized icon names

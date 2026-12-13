@@ -17,7 +17,10 @@ from PySide6.QtWidgets import (
     QSlider,
     QPushButton,
     QGroupBox,
+    QScrollArea,
+    QSizePolicy,
 )
+from parto.themes.manager import get_theme_manager
 from parto.localization import t
 
 
@@ -35,17 +38,25 @@ class AdjustmentDock(QDockWidget):
         self.setAllowedAreas(Qt.LeftDockWidgetArea | Qt.RightDockWidgetArea)
 
         self._init_ui()
+        self._apply_theme()
+        get_theme_manager().theme_changed.connect(lambda _: self._apply_theme())
 
     def _init_ui(self):
-        container = QWidget(self)
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+
+        container = QWidget(scroll)
         layout = QVBoxLayout(container)
-        layout.setContentsMargins(12, 12, 12, 12)
-        layout.setSpacing(14)
+        layout.setContentsMargins(10, 10, 10, 10)
+        layout.setSpacing(12)
 
         # Sliders group
         self.group = QGroupBox(t("panel.adjustments.title", default="Color Tuning"), container)
         g_layout = QVBoxLayout(self.group)
-        g_layout.setSpacing(12)
+        g_layout.setContentsMargins(10, 14, 10, 10)
+        g_layout.setSpacing(10)
 
         # Brightness (-100 to 100)
         self.b_lbl, self.b_slider, self.b_val_label = self._create_slider_row(
@@ -68,6 +79,8 @@ class AdjustmentDock(QDockWidget):
 
         # Compare Button
         self.compare_btn = QPushButton(t("panel.adjustments.compare", default="Hold to Compare Original"), container)
+        self.compare_btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.compare_btn.setMinimumWidth(0)
         self.compare_btn.pressed.connect(self._on_compare_pressed)
         self.compare_btn.released.connect(self._on_compare_released)
         layout.addWidget(self.compare_btn)
@@ -77,27 +90,35 @@ class AdjustmentDock(QDockWidget):
         btn_layout.setSpacing(8)
 
         self.reset_btn = QPushButton(t("panel.adjustments.reset", default="Reset All"), container)
+        self.reset_btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.reset_btn.setMinimumWidth(0)
         self.reset_btn.clicked.connect(self.reset_all)
         btn_layout.addWidget(self.reset_btn)
 
         self.apply_btn = QPushButton(t("panel.adjustments.apply", default="Apply"), container)
         self.apply_btn.setObjectName("PrimaryAction")
+        self.apply_btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.apply_btn.setMinimumWidth(0)
         self.apply_btn.clicked.connect(self._on_apply)
         btn_layout.addWidget(self.apply_btn)
 
         layout.addLayout(btn_layout)
         layout.addStretch()
 
-        self.setWidget(container)
+        scroll.setWidget(container)
+        self.setWidget(scroll)
 
     def _create_slider_row(self, label_text: str, parent_layout: QVBoxLayout):
         header_row = QHBoxLayout()
+        header_row.setSpacing(6)
         lbl = QLabel(label_text, self)
+        lbl.setMinimumWidth(0)
+        lbl.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         lbl.setStyleSheet("font-weight: 500; font-size: 12px;")
         val_lbl = QLabel("0%", self)
-        val_lbl.setStyleSheet("font-size: 11px; opacity: 0.8;")
-        header_row.addWidget(lbl)
-        header_row.addStretch()
+        val_lbl.setMinimumWidth(42)
+        val_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        header_row.addWidget(lbl, 1)
         header_row.addWidget(val_lbl)
         parent_layout.addLayout(header_row)
 
@@ -108,6 +129,12 @@ class AdjustmentDock(QDockWidget):
         parent_layout.addWidget(slider)
 
         return lbl, slider, val_lbl
+
+    def _apply_theme(self):
+        pal = get_theme_manager().get_palette()
+        text_sec = pal.get("text_secondary", pal.get("text_muted", "#a1a1aa"))
+        for v_lbl in (self.b_val_label, self.c_val_label, self.s_val_label, self.sh_val_label):
+            v_lbl.setStyleSheet(f"font-size: 11px; font-weight: 600; color: {text_sec};")
 
     @staticmethod
     def slider_to_factor(val: int) -> float:

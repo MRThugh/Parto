@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QComboBox,
     QCheckBox,
+    QSizePolicy,
 )
 from parto.brush.models.settings import BrushSettings
 from parto.brush.models.enums import BlendMode
@@ -57,15 +58,17 @@ class BrushBlendSection(QWidget):
         mode_row.setSpacing(8)
 
         self.lbl_mode = QLabel(t("brush.blend.mode", default="Blend Mode:"), self)
-        self.lbl_mode.setFixedWidth(70)
+        self.lbl_mode.setMinimumWidth(0)
+        self.lbl_mode.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
         self.lbl_mode.setStyleSheet("font-size: 11px; font-weight: 500;")
         mode_row.addWidget(self.lbl_mode)
 
         self.combo_mode = QComboBox(self)
         self.combo_mode.addItems(BLEND_MODES)
+        self.combo_mode.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.combo_mode.setToolTip(t("brush.blend.mode_tip", default="Photometric blending calculation for brush dabs on the active layer"))
         self.combo_mode.currentTextChanged.connect(self._on_mode_changed)
-        mode_row.addWidget(self.combo_mode)
+        mode_row.addWidget(self.combo_mode, 1)
         self.section.add_layout(mode_row)
 
         # 2. Opacity Slider & Spin (1 to 100 %)

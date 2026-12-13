@@ -58,7 +58,6 @@ class CropBar(QWidget):
         layout.addWidget(self.ratio_combo)
 
         self.size_label = QLabel("", self)
-        self.size_label.setStyleSheet("font-size: 11px; opacity: 0.8;")
         layout.addWidget(self.size_label)
 
         layout.addSpacing(6)
@@ -73,6 +72,9 @@ class CropBar(QWidget):
         self.cancel_btn.setToolTip(t("crop.cancel_tip", default="Cancel Crop (Esc)"))
         self.cancel_btn.clicked.connect(self.cancel_clicked.emit)
         layout.addWidget(self.cancel_btn)
+
+        layout.addStretch()
+        self._apply_theme_colors()
 
     def _populate_ratios(self):
         current_data = self.ratio_combo.currentData() if self.ratio_combo.count() > 0 else "free"
@@ -112,7 +114,13 @@ class CropBar(QWidget):
         ratio_key = text.split(" ")[0].lower()
         self.aspect_ratio_changed.emit(ratio_key)
 
+    def _apply_theme_colors(self):
+        pal = get_theme_manager().get_palette()
+        text_sec = pal.get("text_secondary", pal.get("text_muted", "#a1a1aa"))
+        self.size_label.setStyleSheet(f"font-size: 11px; color: {text_sec};")
+
     def _on_theme_changed(self, _: str):
+        self._apply_theme_colors()
         self.style().unpolish(self)
         self.style().polish(self)
         self.update()

@@ -96,11 +96,16 @@ class DockAnimator(QObject):
         if self.dock.isFloating() or not container or not animate:
             if self.is_animating() and self.anim:
                 self.anim.stop()
+            container.setMaximumWidth(16777215) if container else None
             self.dock.setVisible(visible)
             if visible:
                 self.dock.raise_()
-            if container:
-                container.setMaximumWidth(16777215)
+                if (
+                    not self.dock.isFloating()
+                    and not self._is_companion_dock_visible_in_area()
+                    and self.dock.width() < 200
+                ):
+                    self.main_window.resizeDocks([self.dock], [self.target_width], Qt.Horizontal)
             self.animation_finished.emit(visible)
             return
 
@@ -123,7 +128,8 @@ class DockAnimator(QObject):
 
             current_w = container.width() if self.dock.isVisible() else 0
             start_w = max(0, current_w)
-            end_w = max(self.target_width, container.sizeHint().width())
+            hint_w = min(max(0, container.sizeHint().width()), 340)
+            end_w = min(380, max(self.target_width, hint_w))
 
             self.dock.show()
             self.dock.raise_()

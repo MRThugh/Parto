@@ -8,22 +8,26 @@ Author & Maintainer: Ali Kamrani (علی کامرانی)
 
 from __future__ import annotations
 import os
-from typing import Optional, List
-from PySide6.QtCore import Qt, Signal
+from typing import Optional, List, Tuple
+from PySide6.QtCore import Qt, Signal, QSize
 from PySide6.QtWidgets import (
     QWidget,
     QVBoxLayout,
     QHBoxLayout,
+    QGridLayout,
     QLineEdit,
     QComboBox,
     QPushButton,
     QMessageBox,
     QInputDialog,
     QFileDialog,
+    QSizePolicy,
 )
 from parto.brush.models.settings import BrushSettings
 from parto.brush.presets.preset_manager import BrushPresetManager
 from parto.localization import t
+from parto.themes.manager import get_theme_manager
+from parto.resources.icons import get_parto_icon
 from .widgets.preset_grid import PresetGridWidget
 from .widgets.section import CollapsibleSection
 
@@ -77,12 +81,17 @@ class BrushPresetsSection(QWidget):
         self.search_edit = QLineEdit(self)
         self.search_edit.setPlaceholderText(t("brush.studio.search_placeholder", default="🔍 Search presets... (Ctrl+Shift+B)"))
         self.search_edit.setClearButtonEnabled(True)
+        self.search_edit.setMinimumWidth(0)
+        self.search_edit.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.search_edit.textChanged.connect(self._on_filter_changed)
         filter_row.addWidget(self.search_edit, stretch=3)
 
         self.category_combo = QComboBox(self)
+        self.category_combo.setMinimumWidth(84)
+        self.category_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.category_combo.setMinimumContentsLength(7)
+        self.category_combo.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         self._populate_categories()
-        self.category_combo.setFixedWidth(105)
         self.category_combo.currentIndexChanged.connect(self._on_filter_changed)
         filter_row.addWidget(self.category_combo, stretch=2)
 
@@ -90,7 +99,8 @@ class BrushPresetsSection(QWidget):
 
         # Row 2: Visual Preset Grid
         self.grid = PresetGridWidget(self)
-        self.grid.setFixedHeight(170)
+        self.grid.setMinimumHeight(184)
+        self.grid.setFixedHeight(192)
         self.grid.preset_activated.connect(self._on_preset_activated)
         self.grid.preset_duplicate_requested.connect(self.duplicate_preset)
         self.grid.preset_delete_requested.connect(self.delete_preset)
@@ -100,27 +110,47 @@ class BrushPresetsSection(QWidget):
         self.grid.save_current_requested.connect(self.save_new_preset)
         self.section.add_widget(self.grid)
 
-        # Row 3: Action Buttons
-        btn_row = QHBoxLayout()
-        btn_row.setSpacing(6)
+        # Row 3: Action Buttons (responsive 2-row grid so EN & FA labels never collide)
+        btn_grid = QGridLayout()
+        btn_grid.setContentsMargins(0, 0, 0, 0)
+        btn_grid.setSpacing(6)
 
         self.btn_save = QPushButton(t("brush.presets.save_btn", default="+ Save Preset..."), self)
         self.btn_save.setToolTip(t("brush.presets.save_tip", default="Save current brush settings as a new custom preset"))
+        self.btn_save.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.btn_save.setMinimumWidth(0)
+        self.btn_save.setIconSize(QSize(13, 13))
         self.btn_save.clicked.connect(self.save_new_preset)
-        btn_row.addWidget(self.btn_save)
+        btn_grid.addWidget(self.btn_save, 0, 0, 1, 2)
 
         self.btn_dup = QPushButton(t("brush.presets.duplicate_btn", default="Duplicate"), self)
         self.btn_dup.setToolTip(t("brush.presets.duplicate_tip", default="Duplicate selected preset (Ctrl+D)"))
+        self.btn_dup.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.btn_dup.setMinimumWidth(0)
+        self.btn_dup.setIconSize(QSize(13, 13))
         self.btn_dup.clicked.connect(self._on_duplicate_clicked)
-        btn_row.addWidget(self.btn_dup)
+        btn_grid.addWidget(self.btn_dup, 1, 0)
 
         self.btn_del = QPushButton(t("brush.presets.delete_btn", default="Delete"), self)
         self.btn_del.setToolTip(t("brush.presets.delete_tip", default="Delete selected user preset (Delete)"))
+        self.btn_del.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.btn_del.setMinimumWidth(0)
+        self.btn_del.setIconSize(QSize(13, 13))
         self.btn_del.clicked.connect(self._on_delete_clicked)
-        btn_row.addWidget(self.btn_del)
+        btn_grid.addWidget(self.btn_del, 1, 1)
 
-        self.section.add_layout(btn_row)
+        self.section.content_layout.addLayout(btn_grid)
+        self._apply_button_icons()
+        get_theme_manager().theme_changed.connect(lambda _: self._apply_button_icons())
         self.refresh()
+
+    def _apply_button_icons(self) -> None:
+        pal = get_theme_manager().get_palette()
+        text_col = pal.get("text", "#f4f4f5")
+        danger_col = pal.get("danger", "#ef4444")
+        self.btn_save.setIcon(get_parto_icon("add", text_col, size=13))
+        self.btn_dup.setIcon(get_parto_icon("layer-duplicate", text_col, size=13))
+        self.btn_del.setIcon(get_parto_icon("layer-delete", danger_col, size=13))
 
     def _populate_categories(self) -> None:
         current_data = self.category_combo.currentData() if self.category_combo.count() > 0 else "All"

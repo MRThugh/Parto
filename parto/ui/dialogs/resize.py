@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 
+from parto.themes.manager import get_theme_manager
 from parto.localization import t
 
 
@@ -41,6 +42,25 @@ class ResizeDialog(QDialog):
 
         self._updating = False
         self._init_ui()
+        self._apply_theme()
+        self._tm = get_theme_manager()
+        self._tm.theme_changed.connect(self._on_theme_changed)
+        self.finished.connect(self._on_finished)
+
+    def _on_finished(self, *_) -> None:
+        try:
+            if hasattr(self, "_tm"):
+                self._tm.theme_changed.disconnect(self._on_theme_changed)
+        except Exception:
+            pass
+
+    def _on_theme_changed(self, *_) -> None:
+        self._apply_theme()
+
+    def _apply_theme(self) -> None:
+        pal = get_theme_manager().get_palette()
+        text_sec = pal.get("text_secondary", pal.get("text_muted", "#a1a1aa"))
+        self.info_label.setStyleSheet(f"color: {text_sec}; font-size: 11px;")
 
     def _init_ui(self):
         layout = QVBoxLayout(self)
@@ -106,7 +126,6 @@ class ResizeDialog(QDialog):
         # Megapixels Info Label
         self.info_label = QLabel(self)
         self.info_label.setAlignment(Qt.AlignCenter)
-        self.info_label.setStyleSheet("color: #a1a1aa; font-size: 11px;")
         self._update_info()
         layout.addWidget(self.info_label)
 

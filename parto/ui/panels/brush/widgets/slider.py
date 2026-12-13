@@ -10,6 +10,7 @@ from typing import Optional
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QWidget,
+    QVBoxLayout,
     QHBoxLayout,
     QLabel,
     QSlider,
@@ -21,8 +22,9 @@ from parto.themes.manager import get_theme_manager
 
 class LabeledSliderSpinRow(QWidget):
     """
-    Precision control row pairing an interactive slider with an editable spinbox.
-    Maintains synchronized bidirectional value tracking.
+    Precision control row pairing a clean descriptive label over a responsive
+    slider and font-metric-sized editable spinbox.
+    Maintains synchronized bidirectional value tracking in LTR & RTL layouts.
     """
 
     valueChanged = Signal(int)
@@ -40,30 +42,41 @@ class LabeledSliderSpinRow(QWidget):
         super().__init__(parent)
         self._min_val = min_val
         self._max_val = max_val
+        self._suffix = suffix
         self._updating = False
 
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 1, 0, 2)
+        outer.setSpacing(3)
 
         self.label = QLabel(label, self)
-        self.label.setFixedWidth(70)
+        self.label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self.label.setMinimumWidth(0)
+        self.label.setWordWrap(True)
         self.label.setStyleSheet("font-size: 11px; font-weight: 500;")
-        layout.addWidget(self.label)
+        outer.addWidget(self.label)
+
+        control_row = QHBoxLayout()
+        control_row.setContentsMargins(0, 0, 0, 0)
+        control_row.setSpacing(8)
 
         self.slider = QSlider(Qt.Horizontal, self)
         self.slider.setRange(min_val, max_val)
         self.slider.setValue(default_val)
+        self.slider.setMinimumWidth(80)
         self.slider.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        layout.addWidget(self.slider)
+        control_row.addWidget(self.slider, 1)
 
         self.spin = QSpinBox(self)
         self.spin.setRange(min_val, max_val)
         self.spin.setValue(default_val)
         self.spin.setSuffix(suffix)
-        self.spin.setFixedWidth(78)
-        self.spin.setAlignment(Qt.AlignRight)
-        layout.addWidget(self.spin)
+        self.spin.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.spin.setFixedHeight(24)
+        self._update_spin_width()
+        control_row.addWidget(self.spin)
+
+        outer.addLayout(control_row)
 
         if tooltip:
             self.setToolTip(tooltip)
@@ -73,6 +86,23 @@ class LabeledSliderSpinRow(QWidget):
 
         self.slider.valueChanged.connect(self._on_slider_changed)
         self.spin.valueChanged.connect(self._on_spin_changed)
+        self._apply_theme()
+        get_theme_manager().theme_changed.connect(lambda _: self._apply_theme())
+
+    def _update_spin_width(self) -> None:
+        fm = self.spin.fontMetrics()
+        sample_max = f"{self._max_val}{self._suffix}"
+        sample_min = f"{self._min_val}{self._suffix}"
+        text_w = max(fm.horizontalAdvance(sample_max), fm.horizontalAdvance(sample_min))
+        # Account for left padding (6px), spinner button width + right padding (22px), frame/safety buffer (12px)
+        self.spin.setFixedWidth(max(68, text_w + 40))
+
+    def _apply_theme(self) -> None:
+        pal = get_theme_manager().get_palette()
+        self.label.setStyleSheet(
+            f"font-size: 11px; font-weight: 500; color: {pal.get('text', '#f4f4f5')};"
+        )
+        self._update_spin_width()
 
     def update_text(self, label: str, tooltip: str = "") -> None:
         """Update label text and optional tooltip for localization."""

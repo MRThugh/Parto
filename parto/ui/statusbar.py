@@ -39,41 +39,68 @@ class EditorStatusBar(QStatusBar):
         return get_theme_manager().get_semantic_color("border", "#3f3f46")
 
     def _init_widgets(self):
+        self._separators = []
+
+        def _make_sep() -> QFrame:
+            sep = QFrame(self)
+            sep.setFrameShape(QFrame.VLine)
+            sep.setFixedWidth(1)
+            sep.setFixedHeight(14)
+            self._separators.append(sep)
+            return sep
+
         # 1. Cursor coordinate telemetry
         self.coord_label = QLabel("—", self)
-        self.coord_label.setMinimumWidth(110)
+        self.coord_label.setMinimumWidth(92)
+        self.coord_label.setContentsMargins(4, 0, 4, 0)
         self.addPermanentWidget(self.coord_label)
+
+        self.addPermanentWidget(_make_sep())
 
         # 2. Pixel color swatch and value
         color_container = QWidget(self)
         c_layout = QHBoxLayout(color_container)
-        c_layout.setContentsMargins(0, 0, 0, 0)
+        c_layout.setContentsMargins(6, 0, 6, 0)
         c_layout.setSpacing(6)
 
         border = self._get_border_color()
         self.color_swatch = QFrame(self)
-        self.color_swatch.setFixedSize(14, 14)
+        self.color_swatch.setFixedSize(13, 13)
         self.color_swatch.setStyleSheet(f"background-color: transparent; border: 1px solid {border}; border-radius: 2px;")
-        c_layout.addWidget(self.color_swatch)
+        c_layout.addWidget(self.color_swatch, 0, Qt.AlignVCenter)
 
         self.color_label = QLabel(t("status.rgb_empty", default="RGB: —"), self)
-        self.color_label.setMinimumWidth(140)
-        c_layout.addWidget(self.color_label)
+        self.color_label.setMinimumWidth(124)
+        c_layout.addWidget(self.color_label, 0, Qt.AlignVCenter)
 
         self.addPermanentWidget(color_container)
 
+        self.addPermanentWidget(_make_sep())
+
         # 3. Dimensions & Megapixels
         self.dim_label = QLabel(t("status.no_image"), self)
-        self.dim_label.setMinimumWidth(180)
+        self.dim_label.setMinimumWidth(130)
+        self.dim_label.setContentsMargins(6, 0, 6, 0)
         self.addPermanentWidget(self.dim_label)
+
+        self.addPermanentWidget(_make_sep())
 
         # 4. Zoom percentage
         self.zoom_label = QLabel("100%", self)
-        self.zoom_label.setMinimumWidth(55)
+        self.zoom_label.setMinimumWidth(48)
+        self.zoom_label.setContentsMargins(6, 0, 4, 0)
         self.zoom_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.addPermanentWidget(self.zoom_label)
 
+        self._style_separators()
+
+    def _style_separators(self):
+        border_subtle = get_theme_manager().get_semantic_color("border_subtle", "#27272a")
+        for sep in getattr(self, "_separators", []):
+            sep.setStyleSheet(f"background-color: {border_subtle};")
+
     def _on_theme_changed(self, _: str):
+        self._style_separators()
         if self._current_rgba:
             r, g, b, a = self._current_rgba
             self.set_pixel_color(r, g, b, a)

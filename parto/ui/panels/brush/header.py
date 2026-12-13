@@ -8,7 +8,7 @@ Author & Maintainer: Ali Kamrani (علی کامرانی)
 
 from __future__ import annotations
 from typing import Optional, Tuple
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, Signal, QSize
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QWidget,
@@ -18,11 +18,13 @@ from PySide6.QtWidgets import (
     QToolButton,
     QMenu,
     QFrame,
+    QSizePolicy,
 )
 from parto.brush.models.settings import BrushSettings
 from parto.brush.presets.preset_manager import BrushPresetManager
 from .widgets.brush_preview import StudioBrushPreviewWidget
 from parto.themes.manager import get_theme_manager
+from parto.resources.icons import get_parto_icon
 from parto.localization import t
 
 
@@ -56,7 +58,7 @@ class BrushStudioHeader(QFrame):
         # 1. Real-time tip preview
         self.preview = StudioBrushPreviewWidget(self)
         self.preview.clicked.connect(self.color_clicked.emit)
-        layout.addWidget(self.preview)
+        layout.addWidget(self.preview, 0, Qt.AlignTop)
 
         # 2. Text layout
         text_layout = QVBoxLayout()
@@ -64,7 +66,10 @@ class BrushStudioHeader(QFrame):
         text_layout.setContentsMargins(0, 0, 0, 0)
 
         self.lbl_name = QLabel(t("brush.preset_basic_round", default="Basic Round"), self)
-        self.lbl_name.setStyleSheet("font-weight: 700; font-size: 13px;")
+        self.lbl_name.setObjectName("BrushHeaderTitle")
+        self.lbl_name.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self.lbl_name.setMinimumWidth(0)
+        self.lbl_name.setWordWrap(True)
         text_layout.addWidget(self.lbl_name)
 
         self.lbl_summary = QLabel(
@@ -78,37 +83,40 @@ class BrushStudioHeader(QFrame):
             ),
             self,
         )
-        self.lbl_summary.setStyleSheet("font-size: 11px; opacity: 0.85;")
+        self.lbl_summary.setObjectName("BrushHeaderSummary")
+        self.lbl_summary.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self.lbl_summary.setMinimumWidth(0)
+        self.lbl_summary.setWordWrap(True)
         text_layout.addWidget(self.lbl_summary)
 
-        layout.addLayout(text_layout)
-        layout.addStretch()
+        layout.addLayout(text_layout, 1)
 
         # 3. Action buttons
         btn_layout = QHBoxLayout()
         btn_layout.setSpacing(4)
+        btn_layout.setContentsMargins(0, 0, 0, 0)
 
         # Reset button
         self.btn_reset = QToolButton(self)
-        self.btn_reset.setText("↺")
         self.btn_reset.setToolTip(t("brush.reset_desc", default="Reset Brush to Preset Defaults (Shift+F9)"))
         self.btn_reset.setFixedSize(26, 26)
+        self.btn_reset.setIconSize(QSize(15, 15))
         self.btn_reset.clicked.connect(self.reset_preset_clicked.emit)
         btn_layout.addWidget(self.btn_reset)
 
         # Save Preset (+) button
         self.btn_save = QToolButton(self)
-        self.btn_save.setText("+")
         self.btn_save.setToolTip(t("brush.header.save_preset_tip", default="Save Current Settings as New Preset"))
         self.btn_save.setFixedSize(26, 26)
+        self.btn_save.setIconSize(QSize(15, 15))
         self.btn_save.clicked.connect(self.save_preset_clicked.emit)
         btn_layout.addWidget(self.btn_save)
 
         # More menu (⋮)
         self.btn_more = QToolButton(self)
-        self.btn_more.setText("⋮")
         self.btn_more.setToolTip(t("brush.header.more_options_tip", default="Preset & Brush Options"))
         self.btn_more.setFixedSize(26, 26)
+        self.btn_more.setIconSize(QSize(15, 15))
         self.btn_more.setPopupMode(QToolButton.InstantPopup)
         self._init_more_menu()
         btn_layout.addWidget(self.btn_more)
@@ -185,7 +193,12 @@ class BrushStudioHeader(QFrame):
         border = pal.get("border_subtle", "#27272a")
         sunken = pal.get("surface_sunken", "#18181b")
         text = pal.get("text", "#f4f4f5")
+        text_sec = pal.get("text_secondary", pal.get("text_muted", "#a1a1aa"))
         primary = pal.get("primary", "#0284c7")
+
+        self.btn_reset.setIcon(get_parto_icon("reset", text, size=15))
+        self.btn_save.setIcon(get_parto_icon("add", text, size=15))
+        self.btn_more.setIcon(get_parto_icon("more-vertical", text, size=15))
 
         self.setStyleSheet(f"""
             QFrame#BrushStudioHeader {{
@@ -193,19 +206,30 @@ class BrushStudioHeader(QFrame):
                 border: 1px solid {border};
                 border-radius: 8px;
             }}
-            QLabel {{
+            QLabel#BrushHeaderTitle {{
                 color: {text};
+                font-weight: 700;
+                font-size: 13px;
+                background: transparent;
+            }}
+            QLabel#BrushHeaderSummary {{
+                color: {text_sec};
+                font-size: 11px;
+                background: transparent;
             }}
             QToolButton {{
                 background-color: transparent;
                 border: 1px solid {border};
                 border-radius: 4px;
                 color: {text};
-                font-size: 13px;
-                font-weight: bold;
+                padding: 0px;
             }}
             QToolButton:hover {{
                 border-color: {primary};
                 background-color: {pal.get('surface_raised', '#27272a')};
+            }}
+            QToolButton::menu-indicator {{
+                image: none;
+                width: 0px;
             }}
         """)

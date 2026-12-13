@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 from parto import __version__, __author__
 from parto.resources.icons import get_parto_icon
+from parto.themes.manager import get_theme_manager
 from parto.localization import t
 
 
@@ -31,13 +32,16 @@ class AboutDialog(QDialog):
         self.resize(460, 390)
 
         self._init_ui()
+        self._apply_theme()
+        self._tm = get_theme_manager()
+        self._tm.theme_changed.connect(self._on_theme_changed)
 
         try:
             from parto.localization import get_localization_manager
             self._lm = get_localization_manager()
             if hasattr(self._lm, "locale_changed"):
                 self._lm.locale_changed.connect(self.retranslate_ui)
-                self.finished.connect(self._on_finished)
+            self.finished.connect(self._on_finished)
         except Exception:
             pass
 
@@ -47,6 +51,14 @@ class AboutDialog(QDialog):
                 self._lm.locale_changed.disconnect(self.retranslate_ui)
         except Exception:
             pass
+        try:
+            if hasattr(self, "_tm"):
+                self._tm.theme_changed.disconnect(self._on_theme_changed)
+        except Exception:
+            pass
+
+    def _on_theme_changed(self, *_) -> None:
+        self._apply_theme()
 
     def _init_ui(self):
         layout = QVBoxLayout(self)
@@ -55,11 +67,9 @@ class AboutDialog(QDialog):
         layout.setAlignment(Qt.AlignCenter)
 
         # Logo
-        logo_label = QLabel(self)
-        logo_icon = get_parto_icon("logo", "#0284c7", size=56)
-        logo_label.setPixmap(logo_icon.pixmap(56, 56))
-        logo_label.setAlignment(Qt.AlignCenter)
-        layout.addWidget(logo_label)
+        self.logo_label = QLabel(self)
+        self.logo_label.setAlignment(Qt.AlignCenter)
+        layout.addWidget(self.logo_label)
 
         # Title & Version
         title_label = QLabel(f"Parto (پرتو) v{__version__}", self)
@@ -73,19 +83,10 @@ class AboutDialog(QDialog):
         )
         self.desc_label = QLabel(tagline, self)
         self.desc_label.setAlignment(Qt.AlignCenter)
-        self.desc_label.setStyleSheet("font-size: 12px; color: #a1a1aa; line-height: 1.4;")
         layout.addWidget(self.desc_label)
 
         # Author & Repo info
-        lbl_author = t("app.author", default="Author & Maintainer")
-        lbl_license = t("app.license", default="License")
-        lbl_repo = t("app.repository", default="Repository")
-        self.author_label = QLabel(
-            f"<b>{lbl_author}:</b> {__author__}<br>"
-            f"<b>{lbl_license}:</b> MIT Open Source<br>"
-            f"<b>{lbl_repo}:</b> <a style='color: #0284c7;' href='https://github.com/MRThugh/Parto'>github.com/MRThugh/Parto</a>",
-            self,
-        )
+        self.author_label = QLabel(self)
         self.author_label.setOpenExternalLinks(True)
         self.author_label.setAlignment(Qt.AlignCenter)
         self.author_label.setStyleSheet("font-size: 12px; margin-top: 6px;")
@@ -99,6 +100,21 @@ class AboutDialog(QDialog):
         self.close_btn.clicked.connect(self.accept)
         layout.addWidget(self.close_btn, alignment=Qt.AlignCenter)
 
+    def _apply_theme(self) -> None:
+        pal = get_theme_manager().get_palette()
+        primary = pal.get("primary", "#0284c7")
+        text_sec = pal.get("text_secondary", pal.get("text_muted", "#a1a1aa"))
+        self.logo_label.setPixmap(get_parto_icon("logo", primary, size=56).pixmap(56, 56))
+        self.desc_label.setStyleSheet(f"font-size: 12px; color: {text_sec}; line-height: 1.4;")
+        lbl_author = t("app.author", default="Author & Maintainer")
+        lbl_license = t("app.license", default="License")
+        lbl_repo = t("app.repository", default="Repository")
+        self.author_label.setText(
+            f"<b>{lbl_author}:</b> {__author__}<br>"
+            f"<b>{lbl_license}:</b> MIT Open Source<br>"
+            f"<b>{lbl_repo}:</b> <a style='color: {primary};' href='https://github.com/MRThugh/Parto'>github.com/MRThugh/Parto</a>"
+        )
+
     def retranslate_ui(self):
         from parto.localization import t, get_localization_manager
         lm = get_localization_manager()
@@ -110,13 +126,6 @@ class AboutDialog(QDialog):
                 default="A fast, modern, and lightweight desktop image editor\nbuilt with Python, PySide6, and Pillow.",
             ))
         if hasattr(self, "author_label"):
-            lbl_author = t("app.author", default="Author & Maintainer")
-            lbl_license = t("app.license", default="License")
-            lbl_repo = t("app.repository", default="Repository")
-            self.author_label.setText(
-                f"<b>{lbl_author}:</b> {__author__}<br>"
-                f"<b>{lbl_license}:</b> MIT Open Source<br>"
-                f"<b>{lbl_repo}:</b> <a style='color: #0284c7;' href='https://github.com/MRThugh/Parto'>github.com/MRThugh/Parto</a>"
-            )
+            self._apply_theme()
         if hasattr(self, "close_btn"):
             self.close_btn.setText(t("dialog.common.close", default="Close"))

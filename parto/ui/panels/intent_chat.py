@@ -17,7 +17,7 @@ import re
 import threading
 from typing import Any, Callable, Dict, List, Optional, Set
 
-from PySide6.QtCore import Qt, QThread, QTimer, Signal, Slot
+from PySide6.QtCore import Qt, QThread, QTimer, Signal, Slot, QSize
 from PySide6.QtGui import QColor, QImage, QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QRadioButton,
     QScrollArea,
+    QSizePolicy,
     QSlider,
     QSpinBox,
     QVBoxLayout,
@@ -193,6 +194,7 @@ class _ClarificationFormWidget(QFrame):
         super().__init__(parent)
         self._form = form
         self._getters: Dict[str, Callable[[], Any]] = {}
+        self._prov_labels: List[QLabel] = []
         self.setFrameShape(QFrame.StyledPanel)
         self.setObjectName("IntentClarificationCard")
 
@@ -206,6 +208,7 @@ class _ClarificationFormWidget(QFrame):
 
         title = form.title_fa if is_fa and form.title_fa else form.title_en
         self.lbl_title = QLabel(title, self)
+        self.lbl_title.setWordWrap(True)
         self.lbl_title.setStyleSheet("font-weight: 700; font-size: 12px; background: transparent;")
         lay.addWidget(self.lbl_title)
 
@@ -248,13 +251,15 @@ class _ClarificationFormWidget(QFrame):
         if spec.required:
             label_txt += " *"
         lbl = QLabel(label_txt, self)
+        lbl.setWordWrap(True)
+        lbl.setMinimumWidth(0)
         lbl.setStyleSheet("font-size: 11px; font-weight: 600; background: transparent;")
-        header.addWidget(lbl)
-        header.addStretch(1)
+        header.addWidget(lbl, 1)
         if spec.provenance != ParameterProvenance.DEFAULT:
             prov_key = f"panel.intent.prov_{spec.provenance.value}"
             prov_lbl = QLabel(t(prov_key, default=spec.provenance.value.title()), self)
-            prov_lbl.setStyleSheet("font-size: 10px; opacity: 0.75; background: transparent;")
+            prov_lbl.setStyleSheet("font-size: 10px; background: transparent;")
+            self._prov_labels.append(prov_lbl)
             header.addWidget(prov_lbl)
         parent_lay.addLayout(header)
 
@@ -389,11 +394,14 @@ class _ClarificationFormWidget(QFrame):
         bg = pal.get("surface_raised", pal.get("surface", "#27272a"))
         fg = pal.get("text", "#f4f4f5")
         bd = pal.get("accent", pal.get("primary", "#0284c7"))
+        text_sec = pal.get("text_secondary", pal.get("text_muted", "#a1a1aa"))
         if contrast_ratio(fg, bg) < 4.5:
             fg = "#18181b" if _relative_luminance(bg) > 0.45 else "#f8fafc"
         self.setStyleSheet(
             f"QFrame#IntentClarificationCard {{ background-color: {bg}; color: {fg}; border: 1px solid {bd}; border-radius: 6px; }}"
         )
+        for prov_lbl in self._prov_labels:
+            prov_lbl.setStyleSheet(f"font-size: 10px; color: {text_sec}; background: transparent;")
 
     def _on_submit(self) -> None:
         self.lbl_error.hide()
@@ -423,6 +431,7 @@ class _ImagePreviewWidget(QFrame):
         self._artifact = artifact
         self._original_png = original_png
         self._showing_original = False
+        self._current_bytes: bytes = artifact.image_bytes
         self.setFrameShape(QFrame.StyledPanel)
         self.setObjectName("IntentPreviewCard")
 
@@ -437,13 +446,15 @@ class _ImagePreviewWidget(QFrame):
 
         self.lbl_image = QLabel(self)
         self.lbl_image.setAlignment(Qt.AlignCenter)
-        self.lbl_image.setMinimumHeight(140)
+        self.lbl_image.setMinimumHeight(132)
+        self.lbl_image.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         self._set_pixmap_from_bytes(artifact.image_bytes)
         lay.addWidget(self.lbl_image)
 
         if original_png:
             self.btn_compare = QPushButton(t("panel.intent.preview_compare", default="Compare Original"), self)
             self.btn_compare.setCheckable(True)
+            self.btn_compare.setIconSize(QSize(13, 13))
             self.btn_compare.toggled.connect(self._toggle_compare)
             lay.addWidget(self.btn_compare)
         else:
@@ -453,10 +464,16 @@ class _ImagePreviewWidget(QFrame):
         row1.setSpacing(6)
         self.btn_as_layer = QPushButton(t("panel.intent.preview_import_layer", default="Import as Layer"), self)
         self.btn_as_layer.setObjectName("PrimaryAction")
+        self.btn_as_layer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.btn_as_layer.setMinimumWidth(0)
+        self.btn_as_layer.setIconSize(QSize(13, 13))
         self.btn_as_layer.setCursor(Qt.PointingHandCursor)
         self.btn_as_layer.clicked.connect(lambda: self._emit_import("new_layer"))
 
         self.btn_as_doc = QPushButton(t("panel.intent.preview_import_doc", default="New Document"), self)
+        self.btn_as_doc.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.btn_as_doc.setMinimumWidth(0)
+        self.btn_as_doc.setIconSize(QSize(13, 13))
         self.btn_as_doc.setCursor(Qt.PointingHandCursor)
         self.btn_as_doc.clicked.connect(lambda: self._emit_import("new_document"))
         row1.addWidget(self.btn_as_layer)
@@ -466,8 +483,14 @@ class _ImagePreviewWidget(QFrame):
         row2 = QHBoxLayout()
         row2.setSpacing(6)
         self.btn_regen = QPushButton(t("panel.intent.preview_regenerate", default="Regenerate"), self)
+        self.btn_regen.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.btn_regen.setMinimumWidth(0)
+        self.btn_regen.setIconSize(QSize(13, 13))
         self.btn_regen.clicked.connect(lambda: self.regenerate_requested.emit(self._artifact.preview_id))
         self.btn_reject = QPushButton(t("panel.intent.preview_reject", default="Discard"), self)
+        self.btn_reject.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.btn_reject.setMinimumWidth(0)
+        self.btn_reject.setIconSize(QSize(13, 13))
         self.btn_reject.clicked.connect(self._on_reject)
         row2.addWidget(self.btn_regen)
         row2.addWidget(self.btn_reject)
@@ -475,12 +498,19 @@ class _ImagePreviewWidget(QFrame):
 
         self.apply_theme(get_theme_manager().get_palette())
 
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if self._current_bytes:
+            self._set_pixmap_from_bytes(self._current_bytes)
+
     def _set_pixmap_from_bytes(self, raw: bytes) -> None:
+        self._current_bytes = raw
         img = QImage.fromData(raw)
         if img.isNull():
             self.lbl_image.setText("[Preview Image]")
             return
-        pix = QPixmap.fromImage(img).scaled(260, 220, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        avail_w = max(160, min(260, self.width() - 24)) if self.width() > 40 else 220
+        pix = QPixmap.fromImage(img).scaled(avail_w, 200, Qt.KeepAspectRatio, Qt.SmoothTransformation)
         self.lbl_image.setPixmap(pix)
 
     def _toggle_compare(self, checked: bool) -> None:
@@ -506,11 +536,19 @@ class _ImagePreviewWidget(QFrame):
         bg = pal.get("surface", "#27272a")
         fg = pal.get("text", "#f4f4f5")
         bd = pal.get("border", "#3f3f46")
+        primary_fg = pal.get("primary_text", "#ffffff")
+        danger = pal.get("danger", "#ef4444")
         if contrast_ratio(fg, bg) < 4.5:
             fg = "#18181b" if _relative_luminance(bg) > 0.45 else "#f8fafc"
         self.setStyleSheet(
             f"QFrame#IntentPreviewCard {{ background-color: {bg}; color: {fg}; border: 1px solid {bd}; border-radius: 6px; }}"
         )
+        self.btn_as_layer.setIcon(get_parto_icon("layer-add", primary_fg, 13))
+        self.btn_as_doc.setIcon(get_parto_icon("new", fg, 13))
+        self.btn_regen.setIcon(get_parto_icon("reset", fg, 13))
+        self.btn_reject.setIcon(get_parto_icon("layer-delete", danger, 13))
+        if self.btn_compare is not None:
+            self.btn_compare.setIcon(get_parto_icon("compare", fg, 13))
 
 
 class _IntentBubble(QFrame):
@@ -704,20 +742,32 @@ class _IntentBubble(QFrame):
             )
 
         if self.btn_confirm is not None:
+            succ = pal.get("success", "#16a34a")
+            succ_hover = pal.get("success_hover", "#15803d")
+            self.btn_confirm.setIcon(get_parto_icon("check", "#ffffff", 13))
+            self.btn_confirm.setIconSize(QSize(13, 13))
             self.btn_confirm.setStyleSheet(
-                "background-color: #16a34a; color: #ffffff; border: none; "
-                "border-radius: 4px; padding: 5px 12px; font-weight: 600;"
+                f"QPushButton {{ background-color: {succ}; color: #ffffff; border: none; "
+                f"border-radius: 4px; padding: 5px 12px; font-weight: 600; }} "
+                f"QPushButton:hover {{ background-color: {succ_hover}; }}"
             )
         if self.btn_cancel is not None:
             btn_bg = pal.get("surface_raised", "#475569")
             btn_fg = pal.get("text", "#ffffff")
             btn_bd = pal.get("border", "#64748b")
+            self.btn_cancel.setIcon(get_parto_icon("close", btn_fg, 13))
+            self.btn_cancel.setIconSize(QSize(13, 13))
             self.btn_cancel.setStyleSheet(
                 f"background-color: {btn_bg}; color: {btn_fg}; border: 1px solid {btn_bd}; "
                 "border-radius: 4px; padding: 5px 12px;"
             )
         if self.btn_edit is not None:
+            self.btn_edit.setIcon(get_parto_icon("rename", c["fg"], 11))
+            self.btn_edit.setIconSize(QSize(11, 11))
             self.btn_edit.setStyleSheet(f"color: {c['fg']}; background: transparent; border: none; font-size: 10px;")
+        if self.btn_retry is not None:
+            self.btn_retry.setIcon(get_parto_icon("reset", c["fg"], 12))
+            self.btn_retry.setIconSize(QSize(12, 12))
 
     def _update_text_direction(self) -> None:
         lm = get_localization_manager()
@@ -859,60 +909,47 @@ class IntentChatDock(QDockWidget):
         root.setContentsMargins(8, 8, 8, 8)
         root.setSpacing(6)
 
-        # Header Row 1: Session selector + New/Rename/Delete + Quick Undo/Redo + Clear + Settings
+        # Header Row 1: Session selector + New/Rename/Delete + Settings (compact icon buttons)
         header = QHBoxLayout()
         header.setSpacing(4)
 
         self.combo_session = QComboBox(self)
-        self.combo_session.setMinimumWidth(90)
+        self.combo_session.setMinimumWidth(80)
+        self.combo_session.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.combo_session.currentIndexChanged.connect(self._on_session_changed)
         header.addWidget(self.combo_session, 1)
 
-        self.btn_new_session = QPushButton("+", self)
-        self.btn_new_session.setMaximumWidth(28)
-        self.btn_new_session.setCursor(Qt.PointingHandCursor)
-        self.btn_new_session.clicked.connect(self._on_new_session)
+        def _make_header_icon_btn(slot) -> QPushButton:
+            btn = QPushButton(self)
+            btn.setObjectName("IntentHeaderIconBtn")
+            btn.setFixedSize(26, 26)
+            btn.setIconSize(QSize(14, 14))
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.clicked.connect(slot)
+            return btn
+
+        self.btn_new_session = _make_header_icon_btn(self._on_new_session)
         header.addWidget(self.btn_new_session)
 
-        self.btn_rename_session = QPushButton("✎", self)
-        self.btn_rename_session.setMaximumWidth(28)
-        self.btn_rename_session.setCursor(Qt.PointingHandCursor)
-        self.btn_rename_session.clicked.connect(self._on_rename_session)
+        self.btn_rename_session = _make_header_icon_btn(self._on_rename_session)
         header.addWidget(self.btn_rename_session)
 
-        self.btn_delete_session = QPushButton("🗑", self)
-        self.btn_delete_session.setMaximumWidth(28)
-        self.btn_delete_session.setCursor(Qt.PointingHandCursor)
-        self.btn_delete_session.clicked.connect(self._on_delete_session)
+        self.btn_delete_session = _make_header_icon_btn(self._on_delete_session)
         header.addWidget(self.btn_delete_session)
 
-        self.btn_undo = QPushButton(self)
-        self.btn_undo.setCursor(Qt.PointingHandCursor)
-        self.btn_undo.clicked.connect(self._on_quick_undo)
-        header.addWidget(self.btn_undo)
-
-        self.btn_redo = QPushButton(self)
-        self.btn_redo.setCursor(Qt.PointingHandCursor)
-        self.btn_redo.clicked.connect(self._on_quick_redo)
-        header.addWidget(self.btn_redo)
-
-        self.btn_clear = QPushButton(self)
-        self.btn_clear.setCursor(Qt.PointingHandCursor)
-        self.btn_clear.clicked.connect(self.clear_conversation)
-        header.addWidget(self.btn_clear)
-
-        self.btn_settings = QPushButton(self)
-        self.btn_settings.setCursor(Qt.PointingHandCursor)
-        self.btn_settings.clicked.connect(self.open_settings_dialog)
+        self.btn_settings = _make_header_icon_btn(self.open_settings_dialog)
         header.addWidget(self.btn_settings)
 
         root.addLayout(header)
 
-        # Header Row 2: Domain Mode selector + Provider Status + Capabilities Guide
+        # Header Row 2: Domain Mode selector + Provider Status + History / Clear / Help icon actions
         sub_header = QHBoxLayout()
-        sub_header.setSpacing(6)
+        sub_header.setSpacing(4)
 
         self.combo_domain = QComboBox(self)
+        self.combo_domain.setMinimumWidth(70)
+        self.combo_domain.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_domain.setMinimumContentsLength(5)
         self.combo_domain.addItem("", AssistantDomainMode.AUTO.value)
         self.combo_domain.addItem("", AssistantDomainMode.CREATE.value)
         self.combo_domain.addItem("", AssistantDomainMode.EDIT.value)
@@ -921,11 +958,20 @@ class IntentChatDock(QDockWidget):
         sub_header.addWidget(self.combo_domain)
 
         self.lbl_mode = QLabel(self)
+        self.lbl_mode.setMinimumWidth(0)
+        self.lbl_mode.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         sub_header.addWidget(self.lbl_mode, 1)
 
-        self.btn_help = QPushButton(self)
-        self.btn_help.setCursor(Qt.PointingHandCursor)
-        self.btn_help.clicked.connect(self._on_show_capabilities)
+        self.btn_undo = _make_header_icon_btn(self._on_quick_undo)
+        sub_header.addWidget(self.btn_undo)
+
+        self.btn_redo = _make_header_icon_btn(self._on_quick_redo)
+        sub_header.addWidget(self.btn_redo)
+
+        self.btn_clear = _make_header_icon_btn(self.clear_conversation)
+        sub_header.addWidget(self.btn_clear)
+
+        self.btn_help = _make_header_icon_btn(self._on_show_capabilities)
         sub_header.addWidget(self.btn_help)
 
         root.addLayout(sub_header)
@@ -952,7 +998,9 @@ class IntentChatDock(QDockWidget):
         busy_lay.setSpacing(3)
         busy_top = QHBoxLayout()
         self.lbl_busy = QLabel(self)
+        self.lbl_busy.setMinimumWidth(0)
         self.btn_cancel_run = QPushButton(self)
+        self.btn_cancel_run.setIconSize(QSize(12, 12))
         self.btn_cancel_run.clicked.connect(self.cancel_active_request)
         busy_top.addWidget(self.lbl_busy, 1)
         busy_top.addWidget(self.btn_cancel_run)
@@ -970,8 +1018,12 @@ class IntentChatDock(QDockWidget):
         att_lay = QHBoxLayout(self.attach_bar)
         att_lay.setContentsMargins(2, 0, 2, 0)
         self.lbl_attachment = QLabel(self)
-        self.btn_clear_attach = QPushButton("×", self)
-        self.btn_clear_attach.setMaximumWidth(22)
+        self.lbl_attachment.setMinimumWidth(0)
+        self.btn_clear_attach = QPushButton(self)
+        self.btn_clear_attach.setObjectName("IntentHeaderIconBtn")
+        self.btn_clear_attach.setFixedSize(22, 22)
+        self.btn_clear_attach.setIconSize(QSize(12, 12))
+        self.btn_clear_attach.setCursor(Qt.PointingHandCursor)
         self.btn_clear_attach.clicked.connect(self._clear_attachment)
         att_lay.addWidget(self.lbl_attachment, 1)
         att_lay.addWidget(self.btn_clear_attach)
@@ -986,6 +1038,7 @@ class IntentChatDock(QDockWidget):
         composer_footer = QHBoxLayout()
         composer_footer.setSpacing(6)
         self.btn_attach = QPushButton(self)
+        self.btn_attach.setIconSize(QSize(14, 14))
         self.btn_attach.setCursor(Qt.PointingHandCursor)
         self.btn_attach.clicked.connect(self._on_pick_attachment)
         composer_footer.addWidget(self.btn_attach)
@@ -994,6 +1047,7 @@ class IntentChatDock(QDockWidget):
 
         self.btn_send = QPushButton(self)
         self.btn_send.setObjectName("PrimaryAction")
+        self.btn_send.setIconSize(QSize(14, 14))
         self.btn_send.setCursor(Qt.PointingHandCursor)
         self.btn_send.clicked.connect(self.send_current_input)
         composer_footer.addWidget(self.btn_send)
@@ -1004,8 +1058,23 @@ class IntentChatDock(QDockWidget):
         self._refresh_icons()
 
     def _refresh_icons(self) -> None:
+        pal = get_theme_manager().get_palette()
         ic = get_theme_manager().get_icon_color()
-        self.btn_settings.setIcon(get_parto_icon("adjust", ic, 14))
+        primary_fg = pal.get("primary_text", "#ffffff")
+        danger = pal.get("danger", "#ef4444")
+
+        self.btn_new_session.setIcon(get_parto_icon("add", ic, 14))
+        self.btn_rename_session.setIcon(get_parto_icon("rename", ic, 14))
+        self.btn_delete_session.setIcon(get_parto_icon("layer-delete", danger, 14))
+        self.btn_settings.setIcon(get_parto_icon("settings", ic, 14))
+        self.btn_undo.setIcon(get_parto_icon("undo", ic, 14))
+        self.btn_redo.setIcon(get_parto_icon("redo", ic, 14))
+        self.btn_clear.setIcon(get_parto_icon("clear", ic, 14))
+        self.btn_help.setIcon(get_parto_icon("help", ic, 14))
+        self.btn_clear_attach.setIcon(get_parto_icon("close", ic, 12))
+        self.btn_attach.setIcon(get_parto_icon("attach", ic, 14))
+        self.btn_send.setIcon(get_parto_icon("send", primary_fg, 14))
+        self.btn_cancel_run.setIcon(get_parto_icon("close", ic, 12))
 
     def _is_busy(self) -> bool:
         return any(th.isRunning() for th in list(self._active_threads))
@@ -1132,7 +1201,9 @@ class IntentChatDock(QDockWidget):
     def _apply_theme(self) -> None:
         pal = get_theme_manager().get_palette()
         sunken = pal.get("surface_sunken", pal.get("bg", "#18181b"))
+        raised = pal.get("surface_raised", pal.get("surface", "#27272a"))
         border = pal.get("border", "#3f3f46")
+        border_subtle = pal.get("border_subtle", border)
         primary = pal.get("primary", "#0284c7")
         text_sec = pal.get("text_secondary", "#a1a1aa")
 
@@ -1140,6 +1211,20 @@ class IntentChatDock(QDockWidget):
         self.lbl_mode.setStyleSheet(f"font-size: 11px; font-weight: 600; color: {mode_color}; background: transparent;")
         self.lbl_busy.setStyleSheet(f"font-size: 11px; color: {text_sec}; background: transparent;")
         self.lbl_attachment.setStyleSheet(f"font-size: 11px; color: {mode_color}; background: transparent;")
+
+        container = self.widget()
+        if container is not None:
+            container.setStyleSheet(
+                f"QPushButton#IntentHeaderIconBtn {{ "
+                f"background-color: {raised}; border: 1px solid {border_subtle}; border-radius: 5px; padding: 0px; "
+                f"}} "
+                f"QPushButton#IntentHeaderIconBtn:hover {{ "
+                f"border-color: {primary}; background-color: {pal.get('surface', raised)}; "
+                f"}} "
+                f"QPushButton#IntentHeaderIconBtn:disabled {{ "
+                f"background-color: transparent; border-color: {border_subtle}; "
+                f"}}"
+            )
 
         self.scroll.setStyleSheet(
             f"QScrollArea#IntentFeedScroll {{ "
@@ -1623,6 +1708,7 @@ class IntentChatDock(QDockWidget):
         if self.image_preferences.enabled and self.image_preferences.provider_type != "none":
             txt += f" | Img: {self.image_preferences.provider_type}"
         self.lbl_mode.setText(txt)
+        self.lbl_mode.setToolTip(txt)
 
     def retranslate_ui(self) -> None:
         lm = get_localization_manager()
@@ -1631,12 +1717,12 @@ class IntentChatDock(QDockWidget):
         self.btn_new_session.setToolTip(t("panel.intent.new_session", default="New Conversation"))
         self.btn_rename_session.setToolTip(t("panel.intent.rename_session", default="Rename Chat"))
         self.btn_delete_session.setToolTip(t("panel.intent.delete_session", default="Delete Chat"))
-        self.btn_undo.setText(t("panel.intent.undo_short", default="Undo"))
-        self.btn_redo.setText(t("panel.intent.redo_short", default="Redo"))
-        self.btn_clear.setText(t("panel.intent.clear", default="Clear"))
-        self.btn_settings.setText(t("panel.intent.settings", default="AI Settings"))
+        self.btn_undo.setToolTip(t("panel.intent.undo_short", default="Undo"))
+        self.btn_redo.setToolTip(t("panel.intent.redo_short", default="Redo"))
+        self.btn_clear.setToolTip(t("panel.intent.clear", default="Clear"))
         self.btn_settings.setToolTip(t("panel.intent.settings_tip", default="Configure External AI Provider and Agent Permissions"))
-        self.btn_help.setText(t("panel.intent.help_btn", default="Capabilities"))
+        self.btn_help.setToolTip(t("panel.intent.help_btn", default="Capabilities"))
+        self.btn_clear_attach.setToolTip(t("panel.intent.cancel", default="Cancel"))
 
         self.combo_domain.setItemText(0, t("panel.intent.domain_auto", default="Auto"))
         self.combo_domain.setItemText(1, t("panel.intent.domain_create", default="Create"))

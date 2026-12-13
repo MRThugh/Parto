@@ -21,6 +21,9 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QMessageBox,
     QApplication,
+    QDockWidget,
+    QTabWidget,
+    QTabBar,
 )
 
 from ..editor.document import Document
@@ -175,13 +178,25 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self.central_container)
 
     def _init_docks(self):
-        """Create side panels for Adjustments and Layers."""
+        """Create side panels for Adjustments, Layers, Brush Studio, and Intent Assistant."""
+        self.setDockOptions(
+            QMainWindow.AnimatedDocks
+            | QMainWindow.AllowTabbedDocks
+            | QMainWindow.AllowNestedDocks
+        )
+        self.setTabPosition(Qt.LeftDockWidgetArea | Qt.RightDockWidgetArea, QTabWidget.North)
+        self.setTabShape(QTabWidget.Rounded)
+
         # Layers Dock (Right)
         self.layers_dock = LayersDock(self.document, self)
+        self.layers_dock.setMinimumWidth(240)
+        self.layers_dock.setAllowedAreas(Qt.LeftDockWidgetArea | Qt.RightDockWidgetArea)
         self.addDockWidget(Qt.RightDockWidgetArea, self.layers_dock)
 
         # Adjustments Dock (Right, tabified with Layers)
         self.adjustments_dock = AdjustmentDock(self)
+        self.adjustments_dock.setMinimumWidth(240)
+        self.adjustments_dock.setAllowedAreas(Qt.LeftDockWidgetArea | Qt.RightDockWidgetArea)
         self.adjustments_dock.adjustments_applied.connect(self._on_apply_adjustments)
         self.adjustments_dock.preview_requested.connect(self._on_preview_adjustments)
         self.adjustments_dock.reset_preview_requested.connect(self._on_reset_preview_adjustments)
@@ -193,12 +208,16 @@ class MainWindow(QMainWindow):
 
         # Brush Dock (Right, tabified with Layers and Adjustments)
         self.brush_dock = BrushDock(self.tool_brush.settings, self.preset_manager, self)
+        self.brush_dock.setMinimumWidth(240)
+        self.brush_dock.setAllowedAreas(Qt.LeftDockWidgetArea | Qt.RightDockWidgetArea)
         self.addDockWidget(Qt.RightDockWidgetArea, self.brush_dock)
         self.tabifyDockWidget(self.adjustments_dock, self.brush_dock)
         self.brush_dock.hide()
 
         # Intent Chat Dock (Right, tabified with other studio panels)
         self.intent_dock = IntentChatDock(self.document, main_window=self, parent=self)
+        self.intent_dock.setMinimumWidth(260)
+        self.intent_dock.setAllowedAreas(Qt.LeftDockWidgetArea | Qt.RightDockWidgetArea)
         self.addDockWidget(Qt.RightDockWidgetArea, self.intent_dock)
         self.tabifyDockWidget(self.brush_dock, self.intent_dock)
         self.intent_dock.hide()
@@ -206,8 +225,23 @@ class MainWindow(QMainWindow):
         # Smooth dock transitions
         self.layers_animator = DockAnimator(self, self.layers_dock, target_width=280, duration_ms=200)
         self.adjustments_animator = DockAnimator(self, self.adjustments_dock, target_width=280, duration_ms=200)
-        self.brush_animator = DockAnimator(self, self.brush_dock, target_width=280, duration_ms=200)
+        self.brush_animator = DockAnimator(self, self.brush_dock, target_width=290, duration_ms=200)
         self.intent_animator = DockAnimator(self, self.intent_dock, target_width=320, duration_ms=200)
+
+        for anim in (self.layers_animator, self.adjustments_animator, self.brush_animator, self.intent_animator):
+            anim.animation_finished.connect(lambda _v: self._configure_dock_tabbars())
+        for dock in (self.layers_dock, self.adjustments_dock, self.brush_dock, self.intent_dock):
+            dock.visibilityChanged.connect(lambda _v: self._configure_dock_tabbars())
+
+        self._configure_dock_tabbars()
+
+    def _configure_dock_tabbars(self):
+        """Ensure QMainWindow dock tab bars elide cleanly and never clip or overflow."""
+        for tb in self.findChildren(QTabBar):
+            if tb.parent() is self:
+                tb.setElideMode(Qt.ElideRight)
+                tb.setUsesScrollButtons(True)
+                tb.setExpanding(False)
 
     def toggle_layers_dock(self, animate: bool = True):
         self.layers_animator.toggle(animate=animate)
@@ -416,6 +450,8 @@ class MainWindow(QMainWindow):
         except Exception as me:
             logger.error(f"Error refreshing menu bar: {me}")
             refresh_errors.append(("menu_bar", str(me)))
+
+        self._configure_dock_tabbars()
 
         if refresh_errors and hasattr(self.localization_manager, "_record_diagnostic"):
             self.localization_manager._record_diagnostic(
@@ -660,7 +696,9 @@ class MainWindow(QMainWindow):
     def action_tool_move(self):
         self.crop_bar.hide()
         self.brush_bar.hide()
-        if hasattr(self, "brush_dock"):
+        if hasattr(self, "brush_animator"):
+            self.brush_animator.set_visible(False, animate=False)
+        elif hasattr(self, "brush_dock"):
             self.brush_dock.hide()
         if hasattr(self, "brush_menu"):
             self.brush_menu.menuAction().setVisible(False)
@@ -671,7 +709,9 @@ class MainWindow(QMainWindow):
         if not self.document.has_image:
             return
         self.brush_bar.hide()
-        if hasattr(self, "brush_dock"):
+        if hasattr(self, "brush_animator"):
+            self.brush_animator.set_visible(False, animate=False)
+        elif hasattr(self, "brush_dock"):
             self.brush_dock.hide()
         if hasattr(self, "brush_menu"):
             self.brush_menu.menuAction().setVisible(False)
@@ -699,7 +739,9 @@ class MainWindow(QMainWindow):
         self.brush_bar.show()
         if hasattr(self, "brush_menu"):
             self.brush_menu.menuAction().setVisible(True)
-        if hasattr(self, "brush_dock"):
+        if hasattr(self, "brush_animator"):
+            self.brush_animator.set_visible(True, animate=False)
+        elif hasattr(self, "brush_dock"):
             self.brush_dock.show()
             self.brush_dock.raise_()
         self.brush_bar.set_size(self.tool_brush.size)
@@ -713,7 +755,9 @@ class MainWindow(QMainWindow):
     def action_tool_eyedropper(self):
         self.crop_bar.hide()
         self.brush_bar.hide()
-        if hasattr(self, "brush_dock"):
+        if hasattr(self, "brush_animator"):
+            self.brush_animator.set_visible(False, animate=False)
+        elif hasattr(self, "brush_dock"):
             self.brush_dock.hide()
         if hasattr(self, "brush_menu"):
             self.brush_menu.menuAction().setVisible(False)
