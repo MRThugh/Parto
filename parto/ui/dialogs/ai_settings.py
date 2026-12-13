@@ -12,18 +12,22 @@ from __future__ import annotations
 import threading
 from typing import Optional, Set
 
-from PySide6.QtCore import Qt, QThread, QTimer, Signal, Slot
+from PySide6.QtCore import QRect, Qt, QThread, QTimer, Signal, Slot
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
     QDoubleSpinBox,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -132,6 +136,11 @@ class _ImageGenProbeThread(QThread):
 class AISettingsDialog(QDialog):
     """Modal configuration dialog for Intent mode, external AI, Image Gen provider, and permissions."""
 
+    DEFAULT_WIDTH = 580
+    DEFAULT_HEIGHT = 660
+    MIN_WIDTH = 380
+    MIN_HEIGHT = 340
+
     def __init__(
         self,
         preferences: AIPreferences,
@@ -159,31 +168,136 @@ class AISettingsDialog(QDialog):
         self._img_probe_timer.setSingleShot(True)
         self._img_probe_timer.timeout.connect(self._on_img_probe_timeout)
         self._loading = False
+        self._initializing = True
+        self._programmatic_resize = False
+        self._user_resized = False
+        self._initial_shown = False
 
         self.setModal(True)
-        self.setMinimumSize(540, 620)
-        self.resize(580, 660)
+        self.setSizeGripEnabled(True)
         self._init_ui()
+        self._apply_responsive_geometry(force_resize=True)
         self._load_values()
         self.retranslate_ui()
         self._apply_theme_colors()
 
+        self._theme_manager = get_theme_manager()
+        self._theme_manager.theme_changed.connect(self._on_theme_changed)
+        self.finished.connect(self._cleanup_signals)
+        self._initializing = False
+
+    @staticmethod
+    def compute_responsive_bounds(avail: QRect) -> tuple[int, int, int, int]:
+        """Compute (min_w, min_h, target_w, target_h) clamped to available screen geometry."""
+        avail_w = max(240, int(avail.width()))
+        avail_h = max(220, int(avail.height()))
+
+        # Leave breathing room for window titlebar, frame borders, and screen edges
+        max_w = max(240, min(avail_w - 32, int(avail_w * 0.92)))
+        max_h = max(220, min(avail_h - 56, int(avail_h * 0.88)))
+
+        min_w = min(AISettingsDialog.MIN_WIDTH, max_w)
+        min_h = min(AISettingsDialog.MIN_HEIGHT, max_h)
+
+        target_w = max(min_w, min(AISettingsDialog.DEFAULT_WIDTH, max_w))
+        target_h = max(min_h, min(AISettingsDialog.DEFAULT_HEIGHT, max_h))
+        return min_w, min_h, target_w, target_h
+
+    def _available_screen_geometry(self) -> QRect:
+        screen = None
+        parent = self.parentWidget()
+        if parent is not None and hasattr(parent, "screen"):
+            screen = parent.screen()
+        if screen is None and hasattr(self, "screen"):
+            screen = self.screen()
+        if screen is None:
+            screen = QGuiApplication.primaryScreen()
+        if screen is not None:
+            return screen.availableGeometry()
+        return QRect(0, 0, 1024, 768)
+
+    def _apply_responsive_geometry(
+        self,
+        avail: Optional[QRect] = None,
+        force_resize: bool = True,
+    ) -> None:
+        avail_rect = avail if avail is not None else self._available_screen_geometry()
+        min_w, min_h, target_w, target_h = self.compute_responsive_bounds(avail_rect)
+        self.setMinimumSize(min_w, min_h)
+        self._programmatic_resize = True
+        try:
+            if force_resize:
+                self.resize(target_w, target_h)
+            else:
+                max_w = max(min_w, int(avail_rect.width()) - 16)
+                max_h = max(min_h, int(avail_rect.height()) - 32)
+                cur_w = max(min_w, min(self.width(), max_w))
+                cur_h = max(min_h, min(self.height(), max_h))
+                if cur_w != self.width() or cur_h != self.height():
+                    self.resize(cur_w, cur_h)
+        finally:
+            self._programmatic_resize = False
+
+    def _clamp_to_available_screen(self, avail: Optional[QRect] = None) -> None:
+        avail_rect = avail if avail is not None else self._available_screen_geometry()
+        frame = self.frameGeometry()
+        w = max(self.width(), frame.width())
+        h = max(self.height(), frame.height())
+        if w > avail_rect.width() or h > avail_rect.height():
+            self._apply_responsive_geometry(avail_rect, force_resize=False)
+            frame = self.frameGeometry()
+            w = max(self.width(), frame.width())
+            h = max(self.height(), frame.height())
+
+        x = self.x()
+        y = self.y()
+        max_x = max(avail_rect.left(), avail_rect.right() - w + 1)
+        max_y = max(avail_rect.top(), avail_rect.bottom() - h + 1)
+        clamped_x = max(avail_rect.left(), min(x, max_x))
+        clamped_y = max(avail_rect.top(), min(y, max_y))
+        if clamped_x != x or clamped_y != y:
+            self.move(clamped_x, clamped_y)
+
+    def _wrap_in_scroll_area(self, content: QWidget, object_name: str) -> QScrollArea:
+        scroll = QScrollArea(self)
+        scroll.setObjectName(object_name)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        scroll.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        scroll.setFocusPolicy(Qt.NoFocus)
+        content.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+        scroll.setWidget(content)
+        return scroll
+
+    @staticmethod
+    def _configure_combo(combo: QComboBox) -> None:
+        combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        combo.setMinimumContentsLength(14)
+
     def _init_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(16, 16, 16, 16)
-        root.setSpacing(12)
+        root.setContentsMargins(14, 14, 14, 14)
+        root.setSpacing(10)
 
         self.tabs = QTabWidget(self)
+        self.tabs.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         root.addWidget(self.tabs, 1)
 
-        # === Tab 1: Intent Engine & Permissions ===
-        tab_intent = QWidget(self)
+        # === Tab 1: Intent Engine & Permissions (Scrollable) ===
+        tab_intent = QWidget()
+        tab_intent.setObjectName("AISettingsIntentPage")
+        self.tab_intent = tab_intent
         ti_lay = QVBoxLayout(tab_intent)
         ti_lay.setContentsMargins(10, 10, 10, 10)
         ti_lay.setSpacing(10)
 
         self.provider_group = QGroupBox(tab_intent)
+        self.provider_group.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         p_form = QFormLayout(self.provider_group)
+        p_form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
         p_form.setSpacing(8)
 
         self.cb_enable_ai = QCheckBox(tab_intent)
@@ -192,6 +306,7 @@ class AISettingsDialog(QDialog):
 
         self.lbl_mode = QLabel(tab_intent)
         self.combo_mode = QComboBox(tab_intent)
+        self._configure_combo(self.combo_mode)
         self.combo_mode.addItem("", "native")
         self.combo_mode.addItem("", "ai")
         self.combo_mode.currentIndexChanged.connect(self._update_field_states)
@@ -199,6 +314,7 @@ class AISettingsDialog(QDialog):
 
         self.lbl_provider = QLabel(tab_intent)
         self.combo_provider = QComboBox(tab_intent)
+        self._configure_combo(self.combo_provider)
         for preset in list_supported_providers():
             self.combo_provider.addItem(preset.display_name_en, preset.provider_type)
         self.combo_provider.currentIndexChanged.connect(self._on_provider_changed)
@@ -242,6 +358,7 @@ class AISettingsDialog(QDialog):
         self.btn_test.clicked.connect(self._on_test_connection)
         self.lbl_test_status = QLabel(tab_intent)
         self.lbl_test_status.setWordWrap(True)
+        self.lbl_test_status.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         test_row.addWidget(self.btn_test)
         test_row.addWidget(self.lbl_test_status, 1)
         p_form.addRow("", test_row)
@@ -249,6 +366,7 @@ class AISettingsDialog(QDialog):
         ti_lay.addWidget(self.provider_group)
 
         self.perms_group = QGroupBox(tab_intent)
+        self.perms_group.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         perms_lay = QVBoxLayout(self.perms_group)
         perms_lay.setSpacing(5)
 
@@ -279,16 +397,21 @@ class AISettingsDialog(QDialog):
 
         ti_lay.addWidget(self.perms_group)
         ti_lay.addStretch(1)
-        self.tabs.addTab(tab_intent, "")
+        self.intent_scroll = self._wrap_in_scroll_area(tab_intent, "AISettingsIntentScroll")
+        self.tabs.addTab(self.intent_scroll, "")
 
-        # === Tab 2: Image Generation & Edit Provider ===
-        tab_img = QWidget(self)
+        # === Tab 2: Image Generation & Edit Provider (Scrollable) ===
+        tab_img = QWidget()
+        tab_img.setObjectName("AISettingsImageGenPage")
+        self.tab_img = tab_img
         ig_lay = QVBoxLayout(tab_img)
         ig_lay.setContentsMargins(10, 10, 10, 10)
         ig_lay.setSpacing(10)
 
         self.img_group = QGroupBox(tab_img)
+        self.img_group.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         ig_form = QFormLayout(self.img_group)
+        ig_form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
         ig_form.setSpacing(8)
 
         self.cb_enable_img_gen = QCheckBox(tab_img)
@@ -297,6 +420,7 @@ class AISettingsDialog(QDialog):
 
         self.lbl_img_provider = QLabel(tab_img)
         self.combo_img_provider = QComboBox(tab_img)
+        self._configure_combo(self.combo_img_provider)
         for preset in list_image_gen_presets():
             self.combo_img_provider.addItem(preset.display_name_en, preset.provider_type)
         self.combo_img_provider.currentIndexChanged.connect(self._on_img_provider_changed)
@@ -327,12 +451,14 @@ class AISettingsDialog(QDialog):
 
         self.lbl_img_aspect = QLabel(tab_img)
         self.combo_img_aspect = QComboBox(tab_img)
+        self._configure_combo(self.combo_img_aspect)
         for ar in ("1:1", "16:9", "9:16", "4:3", "3:2", "2:3"):
             self.combo_img_aspect.addItem(ar, ar)
         ig_form.addRow(self.lbl_img_aspect, self.combo_img_aspect)
 
         self.lbl_img_style = QLabel(tab_img)
         self.combo_img_style = QComboBox(tab_img)
+        self._configure_combo(self.combo_img_style)
         for st in ("natural", "cinematic", "photorealistic", "illustration", "anime", "oil_painting", "cyberpunk", "scifi", "minimalist", "3d_render"):
             self.combo_img_style.addItem(st, st)
         ig_form.addRow(self.lbl_img_style, self.combo_img_style)
@@ -350,6 +476,7 @@ class AISettingsDialog(QDialog):
         self.btn_test_img.clicked.connect(self._on_test_img_connection)
         self.lbl_img_test_status = QLabel(tab_img)
         self.lbl_img_test_status.setWordWrap(True)
+        self.lbl_img_test_status.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         ig_test_row.addWidget(self.btn_test_img)
         ig_test_row.addWidget(self.lbl_img_test_status, 1)
         ig_form.addRow("", ig_test_row)
@@ -357,32 +484,77 @@ class AISettingsDialog(QDialog):
         ig_lay.addWidget(self.img_group)
         self.lbl_img_note = QLabel(tab_img)
         self.lbl_img_note.setWordWrap(True)
+        self.lbl_img_note.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         ig_lay.addWidget(self.lbl_img_note)
         ig_lay.addStretch(1)
-        self.tabs.addTab(tab_img, "")
+        self.img_scroll = self._wrap_in_scroll_area(tab_img, "AISettingsImageGenScroll")
+        self.tabs.addTab(self.img_scroll, "")
 
-        # Privacy Note & Footer Buttons
-        self.lbl_privacy = QLabel(self)
+        # === Persistent Bottom Action Bar (Always Outside Scroll Area) ===
+        self.footer_separator = QFrame(self)
+        self.footer_separator.setFrameShape(QFrame.HLine)
+        self.footer_separator.setFrameShadow(QFrame.Plain)
+        self.footer_separator.setFixedHeight(1)
+        root.addWidget(self.footer_separator)
+
+        self.footer_bar = QWidget(self)
+        self.footer_bar.setObjectName("AISettingsFooterBar")
+        self.footer_bar.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
+        footer_lay = QVBoxLayout(self.footer_bar)
+        footer_lay.setContentsMargins(0, 2, 0, 0)
+        footer_lay.setSpacing(8)
+
+        self.lbl_privacy = QLabel(self.footer_bar)
         self.lbl_privacy.setWordWrap(True)
-        root.addWidget(self.lbl_privacy)
+        self.lbl_privacy.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        footer_lay.addWidget(self.lbl_privacy)
 
         btn_row = QHBoxLayout()
+        btn_row.setContentsMargins(0, 0, 0, 0)
+        btn_row.setSpacing(8)
         btn_row.addStretch(1)
-        self.btn_cancel = QPushButton(self)
+        self.btn_cancel = QPushButton(self.footer_bar)
         self.btn_cancel.clicked.connect(self.reject)
-        self.btn_save = QPushButton(self)
+        self.btn_save = QPushButton(self.footer_bar)
         self.btn_save.setObjectName("PrimaryAction")
         self.btn_save.setDefault(True)
         self.btn_save.clicked.connect(self._on_save_clicked)
         btn_row.addWidget(self.btn_cancel)
         btn_row.addWidget(self.btn_save)
-        root.addLayout(btn_row)
+        footer_lay.addLayout(btn_row)
+
+        root.addWidget(self.footer_bar, 0)
 
     def _apply_theme_colors(self) -> None:
         pal = get_theme_manager().get_palette()
         sec = pal.get("text_secondary", "#a1a1aa")
+        border = pal.get("border", "#3f3f46")
         self.lbl_privacy.setStyleSheet(f"color: {sec}; font-size: 11px;")
         self.lbl_img_note.setStyleSheet(f"color: {sec}; font-size: 11px;")
+        self.footer_separator.setStyleSheet(f"background-color: {border}; border: none; max-height: 1px; min-height: 1px;")
+
+    @Slot(str)
+    def _on_theme_changed(self, _theme_key: str) -> None:
+        self._apply_theme_colors()
+
+    def _cleanup_signals(self, *_) -> None:
+        try:
+            if hasattr(self, "_theme_manager"):
+                self._theme_manager.theme_changed.disconnect(self._on_theme_changed)
+        except (RuntimeError, TypeError):
+            pass
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if not self._initial_shown:
+            self._initial_shown = True
+            self._apply_responsive_geometry(force_resize=not self._user_resized)
+            self._clamp_to_available_screen()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if not self._initializing and not self._programmatic_resize:
+            self._user_resized = True
 
     def _load_values(self) -> None:
         self._loading = True
@@ -621,6 +793,9 @@ class AISettingsDialog(QDialog):
             danger = pal.get("danger", "#ef4444")
             self.lbl_test_status.setStyleSheet(f"color: {danger};")
             self.lbl_test_status.setText(err)
+            self.tabs.setCurrentIndex(0)
+            if hasattr(self, "intent_scroll"):
+                self.intent_scroll.ensureWidgetVisible(self.lbl_test_status)
             return
         self.accept()
 
@@ -797,6 +972,7 @@ class AISettingsDialog(QDialog):
         self._refresh_img_key_placeholder()
 
     def closeEvent(self, event) -> None:
+        self._cleanup_signals()
         self._probe_timer.stop()
         self._img_probe_timer.stop()
         for thread in list(self._active_probes):
