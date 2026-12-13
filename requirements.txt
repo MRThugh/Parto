@@ -1,0 +1,17 @@
+# Parto Desktop Image Editor — Python Runtime Dependencies
+# Requires Python >= 3.10 (aligned with pyproject.toml & CI)
+
+# GUI & Desktop Framework (also provides shiboken6)
+PySide6>=6.4.0
+
+# Core Image Processing, Layer Compositing & Codecs
+Pillow>=9.5.0
+numpy>=1.24.0
+pillow-heif>=0.10.0
+
+# Bilingual EN/FA Localization & Locale Formatting
+Babel>=2.10.0
+
+# Optional / Development Dependencies
+# keyring>=24.0.0   # Optional: OS credential store backend (falls back cleanly if omitted)
+# pytest>=7.0.0     # Test runner (installed via pyproject.toml [dev]/[test] or CI)
