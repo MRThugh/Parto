@@ -1,12 +1,13 @@
 # parto/ui/toolbar.py
 """
-Parto v0.4.0 - Unified Dynamic Application Toolbar
-Vector icons, dynamic theme awareness, and runtime localization support.
+Parto v0.4.1 - Unified Dynamic Application Toolbar
+HiDPI vector icons, distinct active-tool state recoloring, theme awareness,
+and runtime localization support.
 Author: Ali Kamrani (MRThugh)
 """
 
 from __future__ import annotations
-from typing import Optional, Dict, Any
+from typing import Optional, Dict
 from PySide6.QtCore import Qt, QSize
 from PySide6.QtGui import QAction, QActionGroup
 from PySide6.QtWidgets import (
@@ -43,15 +44,17 @@ TOOLBAR_ACTION_KEYS = {
 
 class EditorToolBar(QToolBar):
     """
-    Primary editor toolbar with vector icons, dynamic theme awareness,
-    and runtime localization.
+    Primary editor toolbar with crisp HiDPI vector icons, distinct checked/hover states,
+    dynamic theme awareness, and runtime localization.
     """
+
+    ICON_LOGICAL_SIZE = 22
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__("Main Toolbar", parent)
         self.setObjectName("MainToolBar")
         self.setMovable(False)
-        self.setIconSize(QSize(20, 20))
+        self.setIconSize(QSize(self.ICON_LOGICAL_SIZE, self.ICON_LOGICAL_SIZE))
         self.setToolButtonStyle(Qt.ToolButtonIconOnly)
 
         self._actions: Dict[str, QAction] = {}
@@ -61,6 +64,23 @@ class EditorToolBar(QToolBar):
 
         get_theme_manager().theme_changed.connect(self._on_theme_changed)
 
+    def _icon_color_for_action(self, action: QAction) -> str:
+        tm = get_theme_manager()
+        if action.isCheckable() and action.isChecked():
+            return tm.get_semantic_color("primary_text", "#ffffff")
+        return tm.get_icon_color()
+
+    def _refresh_action_icon(self, action: QAction) -> None:
+        icon_name = action.data()
+        if icon_name:
+            action.setIcon(
+                get_parto_icon(
+                    str(icon_name),
+                    self._icon_color_for_action(action),
+                    self.ICON_LOGICAL_SIZE,
+                )
+            )
+
     def register_action(
         self,
         action_id: str,
@@ -69,18 +89,19 @@ class EditorToolBar(QToolBar):
         checkable: bool = False,
         is_tool: bool = False,
     ) -> QAction:
-        """Create and add action to toolbar with resolution-independent icon."""
-        icon_color = get_theme_manager().get_icon_color()
-        icon = get_parto_icon(icon_name, icon_color, 20)
-
+        """Create and add action to toolbar with resolution-independent HiDPI icon."""
         self._action_defaults[action_id] = name
         key = TOOLBAR_ACTION_KEYS.get(action_id)
         display_text = t(key, default=name) if key else name
 
-        action = QAction(icon, display_text, self)
+        action = QAction(display_text, self)
         action.setToolTip(display_text)
         action.setCheckable(checkable)
         action.setData(icon_name)
+        self._refresh_action_icon(action)
+
+        if checkable:
+            action.toggled.connect(lambda _checked, act=action: self._refresh_action_icon(act))
 
         if is_tool:
             self._tool_action_group.addAction(action)
@@ -103,10 +124,6 @@ class EditorToolBar(QToolBar):
                 action.setToolTip(display_text)
 
     def _on_theme_changed(self, _: str):
-        """Update all action icons to contrast with the new theme palette."""
-        icon_color = get_theme_manager().get_icon_color()
-
+        """Update all action icons (and checked tool contrast) for the new theme palette."""
         for action in self._actions.values():
-            icon_name = action.data()
-            if icon_name:
-                action.setIcon(get_parto_icon(icon_name, icon_color, 20))
+            self._refresh_action_icon(action)

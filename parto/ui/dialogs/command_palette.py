@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QWidget,
 )
-from parto.localization import t
+from parto.localization import get_localization_manager, t
 
 
 class CommandPalette(QDialog):
@@ -40,6 +40,7 @@ class CommandPalette(QDialog):
         self.setMinimumSize(480, 320)
         self.resize(560, 360)
         self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
+        self.setLayoutDirection(Qt.RightToLeft if get_localization_manager().is_rtl else Qt.LeftToRight)
 
         # Normalize incoming commands into standardized descriptor entries
         self._entries: List[Tuple[str, str, str, str, str, Callable[[], None]]] = []
@@ -95,6 +96,7 @@ class CommandPalette(QDialog):
         layout.setSpacing(8)
 
         self.search_input = QLineEdit(self)
+        self.search_input.setMinimumHeight(max(28, self.fontMetrics().height() + 10))
         self.search_input.setPlaceholderText(t("dialog.palette.placeholder", default="Type a command or search action..."))
         self.search_input.textChanged.connect(self._filter_commands)
         layout.addWidget(self.search_input)

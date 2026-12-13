@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 )
 from parto.image.filters import apply_filter, SUPPORTED_FILTERS
 from parto.utils.conversions import pil_to_qpixmap
-from parto.localization import t
+from parto.localization import get_localization_manager, t
 
 
 class FilterDialog(QDialog):
@@ -35,7 +35,8 @@ class FilterDialog(QDialog):
         self.setWindowTitle(t("dialog.filter.title", default="Filter Gallery — Parto"))
         self.setModal(True)
         self.setMinimumSize(540, 400)
-        self.resize(600, 440)
+        self.resize(620, 460)
+        self.setLayoutDirection(Qt.RightToLeft if get_localization_manager().is_rtl else Qt.LeftToRight)
 
         # Generate a lightweight preview thumbnail
         thumb = source_image.copy()
@@ -90,8 +91,10 @@ class FilterDialog(QDialog):
 
         right_layout.addWidget(preview_frame, stretch=1)
 
+        ctrl_min_h = max(28, self.fontMetrics().height() + 10)
         # Compare Button
         self.compare_btn = QPushButton(t("panel.adjustments.compare", default="Hold to View Original"), self)
+        self.compare_btn.setMinimumHeight(ctrl_min_h)
         self.compare_btn.pressed.connect(self._show_original)
         self.compare_btn.released.connect(self._show_filtered)
         right_layout.addWidget(self.compare_btn)
@@ -101,11 +104,13 @@ class FilterDialog(QDialog):
         btn_layout.setSpacing(10)
 
         self.cancel_btn = QPushButton(t("dialog.common.cancel", default="Cancel"), self)
+        self.cancel_btn.setMinimumHeight(ctrl_min_h)
         self.cancel_btn.clicked.connect(self.reject)
         btn_layout.addWidget(self.cancel_btn)
 
         self.apply_btn = QPushButton(t("dialog.common.apply", default="Apply Filter"), self)
         self.apply_btn.setObjectName("PrimaryAction")
+        self.apply_btn.setMinimumHeight(ctrl_min_h)
         self.apply_btn.clicked.connect(self.accept)
         btn_layout.addWidget(self.apply_btn)
 
@@ -115,6 +120,7 @@ class FilterDialog(QDialog):
 
     def retranslate_ui(self):
         """Update texts when language changes."""
+        self.setLayoutDirection(Qt.RightToLeft if get_localization_manager().is_rtl else Qt.LeftToRight)
         self.setWindowTitle(t("dialog.filter.title", default="Filter Gallery"))
         if hasattr(self, "list_label"):
             self.list_label.setText(t("dialog.filter.subtitle", default="Available Filters:"))

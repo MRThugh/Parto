@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 from parto import __version__, __author__
 from parto.resources.icons import get_parto_icon
 from parto.themes.manager import get_theme_manager
-from parto.localization import t
+from parto.localization import get_localization_manager, t
 
 
 class AboutDialog(QDialog):
@@ -28,8 +28,9 @@ class AboutDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(t("dialog.about.title", default="About Parto"))
         self.setModal(True)
-        self.setMinimumSize(440, 370)
-        self.resize(460, 390)
+        self.setMinimumSize(440, 380)
+        self.resize(460, 400)
+        self.setLayoutDirection(Qt.RightToLeft if get_localization_manager().is_rtl else Qt.LeftToRight)
 
         self._init_ui()
         self._apply_theme()
@@ -37,7 +38,6 @@ class AboutDialog(QDialog):
         self._tm.theme_changed.connect(self._on_theme_changed)
 
         try:
-            from parto.localization import get_localization_manager
             self._lm = get_localization_manager()
             if hasattr(self._lm, "locale_changed"):
                 self._lm.locale_changed.connect(self.retranslate_ui)
@@ -97,6 +97,7 @@ class AboutDialog(QDialog):
         # Close
         self.close_btn = QPushButton(t("dialog.common.close", default="Close"), self)
         self.close_btn.setObjectName("PrimaryAction")
+        self.close_btn.setMinimumHeight(max(28, self.fontMetrics().height() + 10))
         self.close_btn.clicked.connect(self.accept)
         layout.addWidget(self.close_btn, alignment=Qt.AlignCenter)
 

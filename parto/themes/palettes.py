@@ -254,7 +254,7 @@ def get_theme_stylesheet(theme_key: str = "dark") -> str:
     QMainWindow, QDialog, QWidget {{
         background-color: {p["bg"]};
         color: {p["text"]};
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+        font-family: "Vazirmatn", "Noto Sans Arabic", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Tahoma", Helvetica, Arial, sans-serif;
     }}
     QMainWindow::separator {{
         background-color: {p["border_subtle"]};
@@ -270,11 +270,11 @@ def get_theme_stylesheet(theme_key: str = "dark") -> str:
         background-color: {p["surface"]};
         color: {p["text"]};
         border-bottom: 1px solid {p["border"]};
-        padding: 2px 4px;
+        padding: 3px 6px;
     }}
     QMenuBar::item {{
         background-color: transparent;
-        padding: 5px 10px;
+        padding: 6px 10px;
         border-radius: 4px;
         margin: 1px;
     }}
@@ -294,7 +294,7 @@ def get_theme_stylesheet(theme_key: str = "dark") -> str:
         padding: 4px;
     }}
     QMenu::item {{
-        padding: 6px 24px 6px 12px;
+        padding: 6px 16px;
         border-radius: 4px;
         margin: 1px;
     }}
@@ -312,38 +312,54 @@ def get_theme_stylesheet(theme_key: str = "dark") -> str:
         margin: 4px 8px;
     }}
 
-    /* === TOOLBAR === */
+    /* === PRIMARY TOOLBAR === */
     QToolBar {{
         background-color: {p["surface"]};
         border-bottom: 1px solid {p["border"]};
-        padding: 3px 6px;
-        spacing: 3px;
+        padding: 4px 8px;
+        spacing: 4px;
     }}
     QToolBar::separator {{
         width: 1px;
-        background-color: {p["border"]};
-        margin: 4px 6px;
+        background-color: {p["border_subtle"]};
+        margin: 6px 6px;
     }}
     QToolButton {{
         background-color: transparent;
         color: {p["text"]};
         border: 1px solid transparent;
-        border-radius: 4px;
+        border-radius: 5px;
         padding: 4px;
         margin: 1px;
+    }}
+    QToolBar#MainToolBar QToolButton {{
+        min-width: 30px;
+        min-height: 30px;
+        padding: 5px;
+        border-radius: 6px;
     }}
     QToolButton:hover {{
         background-color: {p["surface_raised"]};
         border: 1px solid {p["border"]};
     }}
-    QToolButton:pressed, QToolButton:checked {{
+    QToolButton:pressed {{
+        background-color: {p["primary_pressed"]};
+        color: {p["primary_text"]};
+        border: 1px solid {p["primary_hover"]};
+    }}
+    QToolButton:checked {{
         background-color: {p["primary"]};
         color: {p["primary_text"]};
         border: 1px solid {p["primary_hover"]};
     }}
+    QToolButton:checked:hover {{
+        background-color: {p["primary_hover"]};
+        border: 1px solid {p["accent"]};
+    }}
     QToolButton:disabled {{
         color: {p["text_muted"]};
         background-color: transparent;
+        border-color: transparent;
     }}
 
     /* === STATUS BAR === */
@@ -351,8 +367,8 @@ def get_theme_stylesheet(theme_key: str = "dark") -> str:
         background-color: {p["surface"]};
         color: {p["text_secondary"]};
         border-top: 1px solid {p["border"]};
-        min-height: 26px;
-        padding: 2px 6px;
+        min-height: 28px;
+        padding: 3px 8px;
     }}
     QStatusBar::item {{
         border: none;
@@ -362,6 +378,7 @@ def get_theme_stylesheet(theme_key: str = "dark") -> str:
         color: {p["text_secondary"]};
         font-size: 11px;
         background-color: transparent;
+        padding: 1px 0px;
     }}
 
     /* === BUTTONS === */
@@ -370,9 +387,9 @@ def get_theme_stylesheet(theme_key: str = "dark") -> str:
         color: {p["text"]};
         border: 1px solid {p["border"]};
         border-radius: 5px;
-        padding: 5px 12px;
+        padding: 6px 12px;
         font-weight: 500;
-        min-height: 20px;
+        min-height: 24px;
     }}
     QPushButton:hover {{
         background-color: {p["border"]};
@@ -419,12 +436,22 @@ def get_theme_stylesheet(theme_key: str = "dark") -> str:
     }}
 
     /* === INPUTS & CONTROLS === */
-    QLineEdit, QComboBox, QPlainTextEdit, QTextEdit {{
+    QLineEdit, QComboBox {{
         background-color: {p["surface"]};
         color: {p["text"]};
         border: 1px solid {p["border"]};
         border-radius: 5px;
-        padding: 4px 8px;
+        padding: 5px 8px;
+        min-height: 22px;
+        selection-background-color: {p["primary"]};
+        selection-color: {p["primary_text"]};
+    }}
+    QPlainTextEdit, QTextEdit {{
+        background-color: {p["surface"]};
+        color: {p["text"]};
+        border: 1px solid {p["border"]};
+        border-radius: 5px;
+        padding: 6px 8px;
         selection-background-color: {p["primary"]};
         selection-color: {p["primary_text"]};
     }}
@@ -438,7 +465,7 @@ def get_theme_stylesheet(theme_key: str = "dark") -> str:
     }}
     QComboBox::drop-down {{
         border: none;
-        width: 18px;
+        width: 20px;
     }}
     QComboBox QAbstractItemView {{
         background-color: {p["surface"]};
@@ -452,6 +479,7 @@ def get_theme_stylesheet(theme_key: str = "dark") -> str:
     QCheckBox, QRadioButton {{
         color: {p["text"]};
         spacing: 7px;
+        padding: 2px 0px;
         background-color: transparent;
     }}
     QCheckBox:disabled, QRadioButton:disabled {{
@@ -464,11 +492,11 @@ def get_theme_stylesheet(theme_key: str = "dark") -> str:
         color: {p["text"]};
         border: 1px solid {p["border"]};
         border-radius: 4px;
-        padding-top: 2px;
-        padding-bottom: 2px;
-        padding-left: 5px;
-        padding-right: 20px;
-        min-height: 22px;
+        padding-top: 3px;
+        padding-bottom: 3px;
+        padding-left: 6px;
+        padding-right: 22px;
+        min-height: 24px;
         selection-background-color: {p["primary"]};
         selection-color: {p["primary_text"]};
     }}
@@ -575,7 +603,7 @@ def get_theme_stylesheet(theme_key: str = "dark") -> str:
     QDockWidget::title {{
         background-color: {p["surface"]};
         border-bottom: 1px solid {p["border"]};
-        padding: 7px 10px;
+        padding: 8px 10px;
         font-weight: 600;
         font-size: 12px;
     }}
@@ -602,8 +630,8 @@ def get_theme_stylesheet(theme_key: str = "dark") -> str:
         background-color: {p["surface_sunken"]};
         color: {p["text_secondary"]};
         border: 1px solid {p["border_subtle"]};
-        padding: 6px 12px;
-        margin-right: 2px;
+        padding: 7px 12px;
+        margin: 0px 1px;
         border-top-left-radius: 5px;
         border-top-right-radius: 5px;
         font-size: 11px;
@@ -622,7 +650,7 @@ def get_theme_stylesheet(theme_key: str = "dark") -> str:
         font-weight: 600;
     }}
     QMainWindow QTabBar::tab {{
-        padding: 5px 10px;
+        padding: 6px 12px;
         min-width: 48px;
     }}
 
@@ -694,7 +722,7 @@ def get_theme_stylesheet(theme_key: str = "dark") -> str:
         border: none;
         border-right: 1px solid {p["border_subtle"]};
         border-bottom: 1px solid {p["border"]};
-        padding: 5px 8px;
+        padding: 6px 8px;
         font-weight: 600;
         font-size: 11px;
     }}
@@ -745,7 +773,7 @@ def get_theme_stylesheet(theme_key: str = "dark") -> str:
         color: {p["text"]};
         border: 1px solid {p["border"]};
         border-radius: 4px;
-        padding: 4px 8px;
+        padding: 5px 8px;
         font-size: 11px;
     }}
 
@@ -754,14 +782,13 @@ def get_theme_stylesheet(theme_key: str = "dark") -> str:
         font-weight: 600;
         border: 1px solid {p["border"]};
         border-radius: 6px;
-        margin-top: 12px;
-        padding-top: 14px;
+        margin-top: 15px;
+        padding-top: 16px;
     }}
     QGroupBox::title {{
         subcontrol-origin: margin;
-        subcontrol-position: top left;
-        left: 10px;
-        padding: 0 4px;
+        margin: 0 8px;
+        padding: 0 6px;
         color: {p["text_secondary"]};
     }}
     """

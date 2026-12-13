@@ -1,7 +1,8 @@
 # parto/ui/panels/brush/widgets/section.py
 """
 Parto Brush Studio — Collapsible Section Card Widget
-Provides clean disclosure toggles with modern typography and theme awareness.
+Provides clean disclosure toggles with modern typography, smooth non-squishing
+accordion reveal animation, and theme awareness.
 Author & Maintainer: Ali Kamrani (علی کامرانی)
 """
 
@@ -15,10 +16,39 @@ from PySide6.QtWidgets import (
     QLabel,
     QToolButton,
     QFrame,
+    QScrollArea,
     QSizePolicy,
 )
+from shiboken6 import isValid as _qt_is_valid
 from parto.themes.manager import get_theme_manager
 from parto.resources.icons import get_parto_icon
+from parto.ui.animations import animate_expand_collapse
+
+
+class _CollapsibleClipViewport(QScrollArea):
+    """Borderless non-scrolling clip host preserving child sizeHint during collapse animations."""
+
+    def __init__(self, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setWidgetResizable(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+
+    def sizeHint(self) -> QSize:
+        w = self.widget()
+        if w is not None:
+            return w.sizeHint()
+        return super().sizeHint()
+
+    def minimumSizeHint(self) -> QSize:
+        w = self.widget()
+        if w is not None:
+            hint = w.minimumSizeHint()
+            return QSize(hint.width(), 0)
+        return QSize(0, 0)
 
 
 class CollapsibleSection(QWidget):
@@ -46,7 +76,7 @@ class CollapsibleSection(QWidget):
         self.header.setObjectName("SectionHeader")
         self.header.setCursor(Qt.PointingHandCursor)
         header_layout = QHBoxLayout(self.header)
-        header_layout.setContentsMargins(8, 5, 8, 5)
+        header_layout.setContentsMargins(8, 6, 8, 6)
         header_layout.setSpacing(6)
 
         self.btn_toggle = QToolButton(self.header)
@@ -65,19 +95,34 @@ class CollapsibleSection(QWidget):
 
         main_layout.addWidget(self.header)
 
-        # Content container
-        self.content_widget = QWidget(self)
+        # Clip viewport + Content container (avoids squeezing inner sliders during accordion glide)
+        self._clip_host = _CollapsibleClipViewport(self)
+        self.content_widget = QWidget(self._clip_host)
+        self.content_widget.setStyleSheet("background: transparent;")
         self.content_layout = QVBoxLayout(self.content_widget)
         self.content_layout.setContentsMargins(6, 2, 6, 4)
         self.content_layout.setSpacing(8)
-        main_layout.addWidget(self.content_widget)
+        self._clip_host.setWidget(self.content_widget)
+        main_layout.addWidget(self._clip_host)
 
         if self._collapsed:
-            self.content_widget.hide()
+            self._clip_host.hide()
 
         self.header.mousePressEvent = self._on_header_clicked
         self._apply_theme()
-        get_theme_manager().theme_changed.connect(lambda _: self._apply_theme())
+        self._tm = get_theme_manager()
+        self._tm.theme_changed.connect(self._on_theme_changed)
+        self.destroyed.connect(self._on_destroyed)
+
+    def _on_theme_changed(self, _theme: str) -> None:
+        if _qt_is_valid(self):
+            self._apply_theme()
+
+    def _on_destroyed(self, *_) -> None:
+        try:
+            self._tm.theme_changed.disconnect(self._on_theme_changed)
+        except (RuntimeError, TypeError):
+            pass
 
     def changeEvent(self, event) -> None:
         if event.type() in (QEvent.LayoutDirectionChange, QEvent.PaletteChange):
@@ -91,10 +136,16 @@ class CollapsibleSection(QWidget):
     def toggle(self) -> None:
         self.set_collapsed(not self._collapsed)
 
-    def set_collapsed(self, collapsed: bool) -> None:
+    def set_collapsed(self, collapsed: bool, animate: bool = True) -> None:
         self._collapsed = collapsed
         self._update_toggle_icon()
-        self.content_widget.setVisible(not collapsed)
+        if not collapsed:
+            self.content_widget.show()
+        if animate:
+            animate_expand_collapse(self._clip_host, not collapsed, duration_ms=150)
+        else:
+            self._clip_host.setMaximumHeight(16777215)
+            self._clip_host.setVisible(not collapsed)
         self.toggled.emit(collapsed)
 
     def set_title(self, title: str) -> None:
@@ -122,6 +173,8 @@ class CollapsibleSection(QWidget):
         self.btn_toggle.setIcon(get_parto_icon(icon_name, icon_col, size=13))
 
     def _apply_theme(self) -> None:
+        if not _qt_is_valid(self):
+            return
         pal = get_theme_manager().get_palette()
         border = pal.get("border_subtle", "#27272a")
         text_muted = pal.get("text_secondary", pal.get("text_muted", "#a1a1aa"))
@@ -142,6 +195,7 @@ class CollapsibleSection(QWidget):
                 font-weight: 700;
                 letter-spacing: 0.4px;
                 background: transparent;
+                padding: 1px 0px;
             }}
             QToolButton#SectionToggleBtn {{
                 border: none;
@@ -149,4 +203,6 @@ class CollapsibleSection(QWidget):
                 padding: 0px;
             }}
         """)
+        fm = self.lbl_title.fontMetrics()
+        self.lbl_title.setMinimumHeight(max(18, fm.height() + 2))
         self._update_toggle_icon()

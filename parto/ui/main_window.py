@@ -13,6 +13,7 @@ from typing import Any, Optional, List, Tuple, Callable
 from PIL import Image
 from PySide6.QtCore import Qt, QPoint
 from PySide6.QtGui import QCloseEvent, QDragEnterEvent, QDropEvent
+from shiboken6 import isValid as _qt_is_valid
 from PySide6.QtWidgets import (
     QMainWindow,
     QWidget,
@@ -49,6 +50,7 @@ from .panels.layers_panel import LayersDock
 from .panels.brush_panel import BrushDock, BrushPanel
 from .panels.intent_chat import IntentChatDock
 from .dock_animator import DockAnimator
+from .animations import fade_in_widget
 from .statusbar import EditorStatusBar
 from .toolbar import EditorToolBar
 from .menus import EditorMenuBar
@@ -229,14 +231,20 @@ class MainWindow(QMainWindow):
         self.intent_animator = DockAnimator(self, self.intent_dock, target_width=320, duration_ms=200)
 
         for anim in (self.layers_animator, self.adjustments_animator, self.brush_animator, self.intent_animator):
-            anim.animation_finished.connect(lambda _v: self._configure_dock_tabbars())
+            anim.animation_finished.connect(self._on_dock_visibility_or_anim)
         for dock in (self.layers_dock, self.adjustments_dock, self.brush_dock, self.intent_dock):
-            dock.visibilityChanged.connect(lambda _v: self._configure_dock_tabbars())
+            dock.visibilityChanged.connect(self._on_dock_visibility_or_anim)
 
         self._configure_dock_tabbars()
 
+    def _on_dock_visibility_or_anim(self, _v: bool = False):
+        if _qt_is_valid(self):
+            self._configure_dock_tabbars()
+
     def _configure_dock_tabbars(self):
         """Ensure QMainWindow dock tab bars elide cleanly and never clip or overflow."""
+        if not _qt_is_valid(self):
+            return
         for tb in self.findChildren(QTabBar):
             if tb.parent() is self:
                 tb.setElideMode(Qt.ElideRight)
@@ -716,6 +724,7 @@ class MainWindow(QMainWindow):
         if hasattr(self, "brush_menu"):
             self.brush_menu.menuAction().setVisible(False)
         self.crop_bar.show()
+        fade_in_widget(self.crop_bar, duration_ms=130)
         self.crop_bar.set_dimension_text(f"{self.document.width} × {self.document.height} px")
         self.canvas.set_tool(self.tool_crop)
         self.tb_tool_crop.setChecked(True)
@@ -737,6 +746,7 @@ class MainWindow(QMainWindow):
     def action_tool_brush(self):
         self.crop_bar.hide()
         self.brush_bar.show()
+        fade_in_widget(self.brush_bar, duration_ms=130)
         if hasattr(self, "brush_menu"):
             self.brush_menu.menuAction().setVisible(True)
         if hasattr(self, "brush_animator"):

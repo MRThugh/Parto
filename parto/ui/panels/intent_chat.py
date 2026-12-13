@@ -17,8 +17,8 @@ import re
 import threading
 from typing import Any, Callable, Dict, List, Optional, Set
 
-from PySide6.QtCore import Qt, QThread, QTimer, Signal, Slot, QSize
-from PySide6.QtGui import QColor, QImage, QPixmap
+from PySide6.QtCore import QEvent, QSize, Qt, QThread, QTimer, Signal, Slot
+from PySide6.QtGui import QColor, QImage, QKeyEvent, QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
@@ -72,9 +72,47 @@ from ...intent.security import (
 from ...localization import get_localization_manager, t
 from ...resources.icons import get_parto_icon
 from ...themes.manager import get_theme_manager
+from ..animations import animate_expand_collapse, fade_in_widget, smooth_scroll_to_bottom
 from ..dialogs.ai_settings import AISettingsDialog
 
 _PERSIAN_CHAR_RE = re.compile(r"[\u0600-\u06FF]")
+
+
+def _bidi_ltr(text: str) -> str:
+    """Isolate technical/ASCII substrings cleanly inside RTL Persian runs."""
+    return f"\u2066{text}\u2069" if text else ""
+
+
+def format_compact_model_name(model_id: str) -> str:
+    """Shorten verbose registry paths like accounts/.../models/llama-v3p1 into crisp model names."""
+    raw = (model_id or "").strip()
+    if not raw:
+        return ""
+    if "/models/" in raw:
+        raw = raw.split("/models/", 1)[1]
+    elif raw.startswith("models/"):
+        raw = raw[len("models/"):]
+    return raw
+
+
+def _short_provider_tag(provider_type: str, ai_active: bool, is_fa: bool) -> str:
+    if not ai_active:
+        return "بومی" if is_fa else "Native"
+    mapping = {
+        "openai": "OpenAI",
+        "openai_compatible": "AI",
+        "openrouter": "OpenRouter",
+        "groq": "Groq",
+        "ollama": "Ollama",
+        "gemini": "Gemini",
+        "lmstudio": "LM Studio",
+        "together": "Together",
+        "fireworks": "Fireworks",
+        "anthropic": "Claude",
+        "custom": "Custom",
+    }
+    key = (provider_type or "openai_compatible").strip().lower()
+    return mapping.get(key, key.replace("_", " ").title())
 
 
 def _relative_luminance(hex_color: str) -> float:
@@ -107,10 +145,13 @@ class _MultilinePromptEdit(QPlainTextEdit):
     """Multi-line prompt composer supporting Shift+Enter newline & Enter send with QLineEdit API compatibility."""
 
     returnPressed = Signal()
+    focusChanged = Signal(bool)
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
-        self.setFixedHeight(64)
+        fm = self.fontMetrics()
+        self.setMinimumHeight(max(54, fm.lineSpacing() * 2 + 16))
+        self.setMaximumHeight(92)
         self.setTabChangesFocus(True)
 
     def text(self) -> str:
@@ -119,12 +160,219 @@ class _MultilinePromptEdit(QPlainTextEdit):
     def setText(self, text: str) -> None:
         self.setPlainText(text)
 
-    def keyPressEvent(self, event) -> None:
+    def focusInEvent(self, event) -> None:
+        super().focusInEvent(event)
+        self.focusChanged.emit(True)
+
+    def focusOutEvent(self, event) -> None:
+        super().focusOutEvent(event)
+        self.focusChanged.emit(False)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
         if event.key() in (Qt.Key_Return, Qt.Key_Enter) and not (event.modifiers() & Qt.ShiftModifier):
             event.accept()
             self.returnPressed.emit()
             return
         super().keyPressEvent(event)
+
+
+class ModelIdentityChip(QFrame):
+    """
+    Compact, click-to-configure model identity badge replacing verbose raw status labels.
+    Supports graceful middle-elision, responsive secondary-badge hiding at narrow widths,
+    keyboard activation, and rich un-truncated tooltips in both EN and FA.
+    """
+
+    clicked = Signal()
+
+    def __init__(self, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.setObjectName("IntentModelChip")
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setMinimumWidth(0)
+
+        fm = self.fontMetrics()
+        self.setMinimumHeight(max(26, fm.height() + 10))
+
+        self._ai_active: bool = False
+        self._has_warning: bool = False
+        self._provider_tag: str = "Native"
+        self._compact_model: str = "Offline"
+        self._full_model_fallback: str = "Native Offline"
+        self._img_enabled: bool = False
+        self._img_tag: str = ""
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(7, 2, 7, 2)
+        lay.setSpacing(5)
+
+        self.status_dot = QLabel(self)
+        self.status_dot.setObjectName("IntentModelDot")
+        self.status_dot.setFixedSize(7, 7)
+        lay.addWidget(self.status_dot, 0, Qt.AlignVCenter)
+
+        self.lbl_provider = QLabel(self)
+        self.lbl_provider.setObjectName("IntentProviderBadge")
+        self.lbl_provider.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        lay.addWidget(self.lbl_provider, 0, Qt.AlignVCenter)
+
+        self.lbl_mode = QLabel(self)
+        self.lbl_mode.setObjectName("IntentModelName")
+        self.lbl_mode.setMinimumWidth(0)
+        self.lbl_mode.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        lay.addWidget(self.lbl_mode, 1, Qt.AlignVCenter)
+
+        self.lbl_img_badge = QLabel(self)
+        self.lbl_img_badge.setObjectName("IntentImgBadge")
+        self.lbl_img_badge.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self.lbl_img_badge.hide()
+        lay.addWidget(self.lbl_img_badge, 0, Qt.AlignVCenter)
+
+    def set_identity(
+        self,
+        ai_active: bool,
+        provider_type: str,
+        model: str,
+        img_enabled: bool,
+        img_provider: str,
+        img_model: str,
+        is_fa: bool,
+    ) -> None:
+        self._ai_active = ai_active
+        self._has_warning = bool(ai_active and not (model or "").strip())
+        self._provider_tag = _short_provider_tag(provider_type, ai_active, is_fa)
+
+        if ai_active:
+            compact_m = format_compact_model_name(model or "")
+            self._compact_model = compact_m or ("بدون مدل" if is_fa else "Unconfigured")
+            self._full_model_fallback = t(
+                "panel.intent.mode_ai",
+                model=model or self._compact_model,
+                default=f"AI Mode ({model or self._compact_model})",
+            )
+            self.lbl_mode.setLayoutDirection(Qt.LeftToRight)
+        else:
+            self._compact_model = "آفلاین" if is_fa else "Offline"
+            self._full_model_fallback = t("panel.intent.mode_native", default="Native Offline Mode")
+            self.lbl_mode.setLayoutDirection(Qt.RightToLeft if is_fa else Qt.LeftToRight)
+
+        self._img_enabled = bool(img_enabled and img_provider and img_provider != "none")
+        self._img_tag = "+تصویر" if is_fa else "+Img"
+
+        self.lbl_provider.setText(self._provider_tag)
+        self.lbl_img_badge.setText(self._img_tag)
+
+        # Build clean multiline tooltip without inventing new catalog keys
+        tip_lines = [self._full_model_fallback]
+        if ai_active:
+            prov_label = t("dialog.ai_settings.provider", default="Provider:").rstrip(":：")
+            model_label = t("dialog.ai_settings.model", default="Model:").rstrip(":：")
+            tip_lines.append(f"{prov_label}: {self._provider_tag}")
+            if model:
+                tip_lines.append(f"{model_label}: {_bidi_ltr(model)}")
+        if self._img_enabled:
+            img_info = _bidi_ltr(f"{img_provider}" + (f" ({format_compact_model_name(img_model)})" if img_model else ""))
+            img_title = t("dialog.ai_settings.tab_image_gen", default="Image Generation")
+            tip_lines.append(f"{img_title}: {img_info}")
+        tip_lines.append(t("panel.intent.settings_tip", default="Configure External AI Provider and Agent Permissions"))
+        full_tip = "\n".join(tip_lines)
+        self.setToolTip(full_tip)
+        self.lbl_mode.setToolTip(full_tip)
+        self.lbl_provider.setToolTip(full_tip)
+        self.lbl_img_badge.setToolTip(full_tip)
+
+        self._sync_responsive_display()
+        self.apply_theme(get_theme_manager().get_palette())
+
+    def _sync_responsive_display(self) -> None:
+        w = self.width() if self.width() > 0 else 180
+        show_provider = w >= 108
+        show_img = self._img_enabled and w >= 158
+        self.lbl_provider.setVisible(show_provider)
+        self.lbl_img_badge.setVisible(show_img)
+
+        used = 22  # margins + dot + spacing
+        if show_provider:
+            used += self.lbl_provider.sizeHint().width() + 6
+        if show_img:
+            used += self.lbl_img_badge.sizeHint().width() + 6
+        avail = max(36, w - used)
+
+        source_text = self._compact_model if show_provider else self._full_model_fallback
+        elided = self.lbl_mode.fontMetrics().elidedText(source_text, Qt.ElideMiddle, avail)
+        if self._ai_active and elided:
+            self.lbl_mode.setText(_bidi_ltr(elided))
+        else:
+            self.lbl_mode.setText(elided)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._sync_responsive_display()
+
+    def mouseReleaseEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton and self.rect().contains(event.pos()):
+            self.clicked.emit()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space):
+            self.clicked.emit()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def apply_theme(self, pal: Dict[str, str]) -> None:
+        surface = pal.get("surface", "#27272a")
+        raised = pal.get("surface_raised", surface)
+        border = pal.get("border_subtle", pal.get("border", "#3f3f46"))
+        primary = pal.get("primary", "#0284c7")
+        accent = pal.get("accent", primary)
+        text = pal.get("text", "#f4f4f5")
+        text_sec = pal.get("text_secondary", "#a1a1aa")
+        success = pal.get("success", "#16a34a")
+        warning = pal.get("warning", "#d97706")
+
+        if self._has_warning:
+            dot_color = warning
+        elif self._ai_active:
+            dot_color = success
+        else:
+            dot_color = accent
+
+        is_light = _relative_luminance(raised) > 0.45
+        chip_fg = text if contrast_ratio(text, raised) >= 4.5 else ("#18181b" if is_light else "#f8fafc")
+        badge_bg = pal.get("surface_sunken", pal.get("bg", "#18181b"))
+        badge_fg = primary if is_light else accent
+        if contrast_ratio(badge_fg, badge_bg) < 3.5:
+            badge_fg = text
+
+        self.setStyleSheet(
+            f"QFrame#IntentModelChip {{ "
+            f"background-color: {raised}; border: 1px solid {border}; border-radius: 6px; "
+            f"}} "
+            f"QFrame#IntentModelChip:hover, QFrame#IntentModelChip:focus {{ "
+            f"border-color: {primary}; background-color: {surface}; "
+            f"}} "
+            f"QLabel#IntentModelDot {{ "
+            f"background-color: {dot_color}; border: none; border-radius: 3px; "
+            f"}} "
+            f"QLabel#IntentProviderBadge {{ "
+            f"background-color: {badge_bg}; color: {badge_fg}; border: none; "
+            f"border-radius: 4px; padding: 1px 5px; font-size: 10px; font-weight: 700; "
+            f"}} "
+            f"QLabel#IntentModelName {{ "
+            f"background-color: transparent; color: {chip_fg}; border: none; "
+            f"font-size: 11px; font-weight: 600; "
+            f"}} "
+            f"QLabel#IntentImgBadge {{ "
+            f"background-color: {badge_bg}; color: {text_sec}; border: none; "
+            f"border-radius: 4px; padding: 1px 4px; font-size: 10px; font-weight: 600; "
+            f"}}"
+        )
 
 
 class _IntentPrepareThread(QThread):
@@ -229,12 +477,15 @@ class _ClarificationFormWidget(QFrame):
 
         btn_row = QHBoxLayout()
         btn_row.setSpacing(6)
+        btn_min_h = max(26, self.fontMetrics().height() + 10)
         self.btn_submit = QPushButton(t("panel.intent.form_apply", default="Apply & Continue"), self)
         self.btn_submit.setObjectName("PrimaryAction")
+        self.btn_submit.setMinimumHeight(btn_min_h)
         self.btn_submit.setCursor(Qt.PointingHandCursor)
         self.btn_submit.clicked.connect(self._on_submit)
 
         self.btn_cancel = QPushButton(t("panel.intent.cancel", default="Cancel"), self)
+        self.btn_cancel.setMinimumHeight(btn_min_h)
         self.btn_cancel.setCursor(Qt.PointingHandCursor)
         self.btn_cancel.clicked.connect(self._on_cancel)
 
@@ -264,8 +515,10 @@ class _ClarificationFormWidget(QFrame):
         parent_lay.addLayout(header)
 
         wt = spec.widget_type
+        ctrl_min_h = max(26, self.fontMetrics().height() + 10)
         if wt in (FieldWidgetType.DROPDOWN, FieldWidgetType.ASPECT_RATIO, FieldWidgetType.RESOLUTION):
             combo = QComboBox(self)
+            combo.setMinimumHeight(ctrl_min_h)
             for opt in spec.options:
                 combo.addItem(opt.label_fa if is_fa else opt.label_en, opt.value)
             if spec.value is not None:
@@ -280,7 +533,7 @@ class _ClarificationFormWidget(QFrame):
             box = QWidget(self)
             r_lay = QVBoxLayout(box)
             r_lay.setContentsMargins(2, 0, 2, 0)
-            r_lay.setSpacing(3)
+            r_lay.setSpacing(4)
             buttons: List[tuple[QRadioButton, Any]] = []
             for idx, opt in enumerate(spec.options):
                 rb = QRadioButton(opt.label_fa if is_fa else opt.label_en, box)
@@ -317,7 +570,8 @@ class _ClarificationFormWidget(QFrame):
             slider.setRange(mn, mx)
             slider.setValue(max(mn, min(mx, cur)))
             val_lbl = QLabel(self)
-            val_lbl.setMinimumWidth(46)
+            val_lbl.setLayoutDirection(Qt.LeftToRight)
+            val_lbl.setMinimumWidth(48)
 
             def _fmt(v: int, s=scale, u=spec.unit, fl=is_float) -> str:
                 return f"{v / s:.2f}{u}" if fl else f"{v}{u}"
@@ -341,6 +595,8 @@ class _ClarificationFormWidget(QFrame):
                 spin.setRange(int(spec.min_value or 0), int(spec.max_value or 16384))
                 if spec.value is not None:
                     spin.setValue(int(float(spec.value)))
+            spin.setLayoutDirection(Qt.LeftToRight)
+            spin.setMinimumHeight(ctrl_min_h)
             if spec.unit:
                 spin.setSuffix(f" {spec.unit}")
             parent_lay.addWidget(spin)
@@ -349,7 +605,10 @@ class _ClarificationFormWidget(QFrame):
         elif wt == FieldWidgetType.COLOR:
             row = QHBoxLayout()
             edit = QLineEdit(str(spec.value or "#0066FF"), self)
+            edit.setLayoutDirection(Qt.LeftToRight)
+            edit.setMinimumHeight(ctrl_min_h)
             btn_pick = QPushButton(t("panel.intent.pick_color", default="Pick..."), self)
+            btn_pick.setMinimumHeight(ctrl_min_h)
 
             def _pick(ed=edit) -> None:
                 c = QColorDialog.getColor(QColor(ed.text() or "#0066FF"), self)
@@ -365,7 +624,9 @@ class _ClarificationFormWidget(QFrame):
         elif wt == FieldWidgetType.FILE:
             row = QHBoxLayout()
             edit = QLineEdit(str(spec.value or ""), self)
+            edit.setMinimumHeight(ctrl_min_h)
             btn_browse = QPushButton(t("panel.intent.browse", default="Browse..."), self)
+            btn_browse.setMinimumHeight(ctrl_min_h)
 
             def _browse(ed=edit) -> None:
                 path, _ = QFileDialog.getOpenFileName(self, t("dialog.open.title", default="Open Image"), "", "Images (*.png *.jpg *.jpeg *.webp)")
@@ -380,6 +641,7 @@ class _ClarificationFormWidget(QFrame):
 
         else:
             edit = QLineEdit(str(spec.value or ""), self)
+            edit.setMinimumHeight(ctrl_min_h)
             edit.setPlaceholderText(spec.placeholder_fa if is_fa and spec.placeholder_fa else spec.placeholder_en)
             parent_lay.addWidget(edit)
             self._getters[spec.name] = edit.text
@@ -439,7 +701,7 @@ class _ImagePreviewWidget(QFrame):
         lay.setContentsMargins(10, 10, 10, 10)
         lay.setSpacing(8)
 
-        meta = f"{artifact.width}×{artifact.height} • {artifact.mode.upper()}"
+        meta = f"{_bidi_ltr(f'{artifact.width}×{artifact.height}')} • {_bidi_ltr(artifact.mode.upper())}"
         self.lbl_meta = QLabel(meta, self)
         self.lbl_meta.setStyleSheet("font-size: 11px; font-weight: 600; background: transparent;")
         lay.addWidget(self.lbl_meta)
@@ -451,9 +713,11 @@ class _ImagePreviewWidget(QFrame):
         self._set_pixmap_from_bytes(artifact.image_bytes)
         lay.addWidget(self.lbl_image)
 
+        btn_min_h = max(26, self.fontMetrics().height() + 10)
         if original_png:
             self.btn_compare = QPushButton(t("panel.intent.preview_compare", default="Compare Original"), self)
             self.btn_compare.setCheckable(True)
+            self.btn_compare.setMinimumHeight(btn_min_h)
             self.btn_compare.setIconSize(QSize(13, 13))
             self.btn_compare.toggled.connect(self._toggle_compare)
             lay.addWidget(self.btn_compare)
@@ -466,6 +730,7 @@ class _ImagePreviewWidget(QFrame):
         self.btn_as_layer.setObjectName("PrimaryAction")
         self.btn_as_layer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.btn_as_layer.setMinimumWidth(0)
+        self.btn_as_layer.setMinimumHeight(btn_min_h)
         self.btn_as_layer.setIconSize(QSize(13, 13))
         self.btn_as_layer.setCursor(Qt.PointingHandCursor)
         self.btn_as_layer.clicked.connect(lambda: self._emit_import("new_layer"))
@@ -473,6 +738,7 @@ class _ImagePreviewWidget(QFrame):
         self.btn_as_doc = QPushButton(t("panel.intent.preview_import_doc", default="New Document"), self)
         self.btn_as_doc.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.btn_as_doc.setMinimumWidth(0)
+        self.btn_as_doc.setMinimumHeight(btn_min_h)
         self.btn_as_doc.setIconSize(QSize(13, 13))
         self.btn_as_doc.setCursor(Qt.PointingHandCursor)
         self.btn_as_doc.clicked.connect(lambda: self._emit_import("new_document"))
@@ -485,11 +751,13 @@ class _ImagePreviewWidget(QFrame):
         self.btn_regen = QPushButton(t("panel.intent.preview_regenerate", default="Regenerate"), self)
         self.btn_regen.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.btn_regen.setMinimumWidth(0)
+        self.btn_regen.setMinimumHeight(btn_min_h)
         self.btn_regen.setIconSize(QSize(13, 13))
         self.btn_regen.clicked.connect(lambda: self.regenerate_requested.emit(self._artifact.preview_id))
         self.btn_reject = QPushButton(t("panel.intent.preview_reject", default="Discard"), self)
         self.btn_reject.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.btn_reject.setMinimumWidth(0)
+        self.btn_reject.setMinimumHeight(btn_min_h)
         self.btn_reject.setIconSize(QSize(13, 13))
         self.btn_reject.clicked.connect(self._on_reject)
         row2.addWidget(self.btn_regen)
@@ -587,7 +855,8 @@ class _IntentBubble(QFrame):
         if status is not None:
             self.badge = QLabel(self._status_label(status), self)
             self.badge.setObjectName("IntentStatusBadge")
-            self.badge.setMaximumWidth(240)
+            self.badge.setMaximumWidth(260)
+            self.badge.setMinimumHeight(max(20, self.badge.fontMetrics().height() + 4))
             lay.addWidget(self.badge, 0, Qt.AlignLeft)
         else:
             self.badge = None
@@ -608,14 +877,17 @@ class _IntentBubble(QFrame):
 
         self.btn_confirm: Optional[QPushButton] = None
         self.btn_cancel: Optional[QPushButton] = None
+        btn_min_h = max(26, self.fontMetrics().height() + 10)
         if awaiting_confirmation:
             row = QHBoxLayout()
             row.setSpacing(8)
             self.btn_confirm = QPushButton(t("panel.intent.confirm", default="Confirm"), self)
+            self.btn_confirm.setMinimumHeight(btn_min_h)
             self.btn_confirm.setCursor(Qt.PointingHandCursor)
             self.btn_confirm.clicked.connect(self._handle_confirm)
 
             self.btn_cancel = QPushButton(t("panel.intent.cancel", default="Cancel"), self)
+            self.btn_cancel.setMinimumHeight(btn_min_h)
             self.btn_cancel.setCursor(Qt.PointingHandCursor)
             self.btn_cancel.clicked.connect(self._handle_cancel)
 
@@ -632,13 +904,15 @@ class _IntentBubble(QFrame):
             action_row.addStretch(1)
             self.btn_edit = QPushButton(t("panel.intent.edit_msg", default="Edit"), self)
             self.btn_edit.setFlat(True)
-            self.btn_edit.setStyleSheet("font-size: 10px; padding: 1px 6px;")
+            self.btn_edit.setMinimumHeight(20)
+            self.btn_edit.setStyleSheet("font-size: 10px; padding: 2px 8px;")
             self.btn_edit.clicked.connect(lambda: self.edit_clicked.emit(self._message_index, self._text))
             action_row.addWidget(self.btn_edit)
             lay.addLayout(action_row)
         elif status == IntentStatus.FAILED and retry_prompt:
             action_row = QHBoxLayout()
             self.btn_retry = QPushButton(t("panel.intent.retry_msg", default="Retry"), self)
+            self.btn_retry.setMinimumHeight(btn_min_h)
             self.btn_retry.setCursor(Qt.PointingHandCursor)
             self.btn_retry.clicked.connect(lambda: self.retry_clicked.emit(self._retry_prompt or ""))
             action_row.addWidget(self.btn_retry)
@@ -738,7 +1012,7 @@ class _IntentBubble(QFrame):
             badge_bg = self._status_color(self._status)
             self.badge.setStyleSheet(
                 f"background-color: {badge_bg}; color: #ffffff; border: none; "
-                "border-radius: 4px; padding: 2px 6px; font-size: 10px; font-weight: 600;"
+                "border-radius: 4px; padding: 3px 8px; font-size: 10px; font-weight: 600;"
             )
 
         if self.btn_confirm is not None:
@@ -764,7 +1038,9 @@ class _IntentBubble(QFrame):
         if self.btn_edit is not None:
             self.btn_edit.setIcon(get_parto_icon("rename", c["fg"], 11))
             self.btn_edit.setIconSize(QSize(11, 11))
-            self.btn_edit.setStyleSheet(f"color: {c['fg']}; background: transparent; border: none; font-size: 10px;")
+            self.btn_edit.setStyleSheet(
+                f"color: {c['fg']}; background: transparent; border: none; padding: 2px 8px; font-size: 10px;"
+            )
         if self.btn_retry is not None:
             self.btn_retry.setIcon(get_parto_icon("reset", c["fg"], 12))
             self.btn_retry.setIconSize(QSize(12, 12))
@@ -909,19 +1185,22 @@ class IntentChatDock(QDockWidget):
         root.setContentsMargins(8, 8, 8, 8)
         root.setSpacing(6)
 
-        # Header Row 1: Session selector + New/Rename/Delete + Settings (compact icon buttons)
+        ctrl_min_h = max(26, self.fontMetrics().height() + 10)
+
+        # Header Row 1: Session selector + ghost session utilities + crisp Settings button
         header = QHBoxLayout()
         header.setSpacing(4)
 
         self.combo_session = QComboBox(self)
         self.combo_session.setMinimumWidth(80)
+        self.combo_session.setMinimumHeight(ctrl_min_h)
         self.combo_session.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.combo_session.currentIndexChanged.connect(self._on_session_changed)
         header.addWidget(self.combo_session, 1)
 
-        def _make_header_icon_btn(slot) -> QPushButton:
+        def _make_header_icon_btn(slot, obj_name: str = "IntentGhostIconBtn") -> QPushButton:
             btn = QPushButton(self)
-            btn.setObjectName("IntentHeaderIconBtn")
+            btn.setObjectName(obj_name)
             btn.setFixedSize(26, 26)
             btn.setIconSize(QSize(14, 14))
             btn.setCursor(Qt.PointingHandCursor)
@@ -937,19 +1216,20 @@ class IntentChatDock(QDockWidget):
         self.btn_delete_session = _make_header_icon_btn(self._on_delete_session)
         header.addWidget(self.btn_delete_session)
 
-        self.btn_settings = _make_header_icon_btn(self.open_settings_dialog)
+        self.btn_settings = _make_header_icon_btn(self.open_settings_dialog, obj_name="IntentHeaderIconBtn")
         header.addWidget(self.btn_settings)
 
         root.addLayout(header)
 
-        # Header Row 2: Domain Mode selector + Provider Status + History / Clear / Help icon actions
+        # Header Row 2: Domain Mode selector + Interactive ModelIdentityChip + History / Clear / Help utilities
         sub_header = QHBoxLayout()
         sub_header.setSpacing(4)
 
         self.combo_domain = QComboBox(self)
-        self.combo_domain.setMinimumWidth(70)
+        self.combo_domain.setMinimumWidth(68)
+        self.combo_domain.setMinimumHeight(ctrl_min_h)
         self.combo_domain.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.combo_domain.setMinimumContentsLength(5)
+        self.combo_domain.setMinimumContentsLength(4)
         self.combo_domain.addItem("", AssistantDomainMode.AUTO.value)
         self.combo_domain.addItem("", AssistantDomainMode.CREATE.value)
         self.combo_domain.addItem("", AssistantDomainMode.EDIT.value)
@@ -957,10 +1237,11 @@ class IntentChatDock(QDockWidget):
         self.combo_domain.currentIndexChanged.connect(self._on_domain_changed)
         sub_header.addWidget(self.combo_domain)
 
-        self.lbl_mode = QLabel(self)
-        self.lbl_mode.setMinimumWidth(0)
-        self.lbl_mode.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        sub_header.addWidget(self.lbl_mode, 1)
+        self.model_chip = ModelIdentityChip(self)
+        self.model_chip.clicked.connect(self.open_settings_dialog)
+        # Keep lbl_mode alias pointing to the inner label so existing tests/selectors remain intact
+        self.lbl_mode = self.model_chip.lbl_mode
+        sub_header.addWidget(self.model_chip, 1)
 
         self.btn_undo = _make_header_icon_btn(self._on_quick_undo)
         sub_header.addWidget(self.btn_undo)
@@ -975,6 +1256,13 @@ class IntentChatDock(QDockWidget):
         sub_header.addWidget(self.btn_help)
 
         root.addLayout(sub_header)
+
+        # Hairline header separator
+        self.header_divider = QFrame(self)
+        self.header_divider.setObjectName("IntentHeaderDivider")
+        self.header_divider.setFrameShape(QFrame.HLine)
+        self.header_divider.setFixedHeight(1)
+        root.addWidget(self.header_divider)
 
         # Scrollable Message History
         self.scroll = QScrollArea(self)
@@ -1000,6 +1288,7 @@ class IntentChatDock(QDockWidget):
         self.lbl_busy = QLabel(self)
         self.lbl_busy.setMinimumWidth(0)
         self.btn_cancel_run = QPushButton(self)
+        self.btn_cancel_run.setMinimumHeight(max(24, self.fontMetrics().height() + 8))
         self.btn_cancel_run.setIconSize(QSize(12, 12))
         self.btn_cancel_run.clicked.connect(self.cancel_active_request)
         busy_top.addWidget(self.lbl_busy, 1)
@@ -1007,20 +1296,22 @@ class IntentChatDock(QDockWidget):
         busy_lay.addLayout(busy_top)
         self.progress_bar = QProgressBar(self)
         self.progress_bar.setRange(0, 0)
-        self.progress_bar.setFixedHeight(6)
+        self.progress_bar.setFixedHeight(5)
         self.progress_bar.setTextVisible(False)
         busy_lay.addWidget(self.progress_bar)
         self.busy_bar.hide()
         root.addWidget(self.busy_bar)
 
         # Optional Attachment Banner
-        self.attach_bar = QWidget(self)
+        self.attach_bar = QFrame(self)
+        self.attach_bar.setObjectName("IntentAttachBanner")
         att_lay = QHBoxLayout(self.attach_bar)
-        att_lay.setContentsMargins(2, 0, 2, 0)
+        att_lay.setContentsMargins(8, 3, 4, 3)
+        att_lay.setSpacing(6)
         self.lbl_attachment = QLabel(self)
         self.lbl_attachment.setMinimumWidth(0)
         self.btn_clear_attach = QPushButton(self)
-        self.btn_clear_attach.setObjectName("IntentHeaderIconBtn")
+        self.btn_clear_attach.setObjectName("IntentGhostIconBtn")
         self.btn_clear_attach.setFixedSize(22, 22)
         self.btn_clear_attach.setIconSize(QSize(12, 12))
         self.btn_clear_attach.setCursor(Qt.PointingHandCursor)
@@ -1030,14 +1321,26 @@ class IntentChatDock(QDockWidget):
         self.attach_bar.hide()
         root.addWidget(self.attach_bar)
 
-        # Multi-line Input Composer
-        self.input_edit = _MultilinePromptEdit(self)
+        # Unified Multi-line Composer Card (editor + footer inside one coherent frame)
+        self.composer_frame = QFrame(self)
+        self.composer_frame.setObjectName("IntentComposerFrame")
+        self.composer_frame.setProperty("focused", False)
+        comp_lay = QVBoxLayout(self.composer_frame)
+        comp_lay.setContentsMargins(6, 6, 6, 6)
+        comp_lay.setSpacing(4)
+
+        self.input_edit = _MultilinePromptEdit(self.composer_frame)
+        self.input_edit.setObjectName("IntentComposerInput")
         self.input_edit.returnPressed.connect(self.send_current_input)
-        root.addWidget(self.input_edit)
+        self.input_edit.focusChanged.connect(self._on_composer_focus_changed)
+        comp_lay.addWidget(self.input_edit)
 
         composer_footer = QHBoxLayout()
+        composer_footer.setContentsMargins(2, 0, 2, 0)
         composer_footer.setSpacing(6)
-        self.btn_attach = QPushButton(self)
+        self.btn_attach = QPushButton(self.composer_frame)
+        self.btn_attach.setObjectName("IntentAttachBtn")
+        self.btn_attach.setMinimumHeight(ctrl_min_h)
         self.btn_attach.setIconSize(QSize(14, 14))
         self.btn_attach.setCursor(Qt.PointingHandCursor)
         self.btn_attach.clicked.connect(self._on_pick_attachment)
@@ -1045,17 +1348,29 @@ class IntentChatDock(QDockWidget):
 
         composer_footer.addStretch(1)
 
-        self.btn_send = QPushButton(self)
+        self.btn_send = QPushButton(self.composer_frame)
         self.btn_send.setObjectName("PrimaryAction")
+        self.btn_send.setMinimumHeight(ctrl_min_h)
         self.btn_send.setIconSize(QSize(14, 14))
         self.btn_send.setCursor(Qt.PointingHandCursor)
         self.btn_send.clicked.connect(self.send_current_input)
         composer_footer.addWidget(self.btn_send)
-        root.addLayout(composer_footer)
+        comp_lay.addLayout(composer_footer)
+
+        root.addWidget(self.composer_frame)
 
         self.setWidget(container)
         self._refresh_sessions_combo()
         self._refresh_icons()
+
+    def _on_composer_focus_changed(self, has_focus: bool) -> None:
+        if hasattr(self, "composer_frame"):
+            self.composer_frame.setProperty("focused", has_focus)
+            style = self.composer_frame.style()
+            if style is not None:
+                style.unpolish(self.composer_frame)
+                style.polish(self.composer_frame)
+            self.composer_frame.update()
 
     def _refresh_icons(self) -> None:
         pal = get_theme_manager().get_palette()
@@ -1191,26 +1506,30 @@ class IntentChatDock(QDockWidget):
         if path:
             self._attachment_path = path
             self.lbl_attachment.setText(os.path.basename(path))
-            self.attach_bar.show()
+            animate_expand_collapse(self.attach_bar, True, duration_ms=130)
 
     def _clear_attachment(self) -> None:
         self._attachment_path = None
         self.lbl_attachment.clear()
-        self.attach_bar.hide()
+        animate_expand_collapse(self.attach_bar, False, duration_ms=120)
 
     def _apply_theme(self) -> None:
         pal = get_theme_manager().get_palette()
         sunken = pal.get("surface_sunken", pal.get("bg", "#18181b"))
-        raised = pal.get("surface_raised", pal.get("surface", "#27272a"))
+        surface = pal.get("surface", "#27272a")
+        raised = pal.get("surface_raised", surface)
         border = pal.get("border", "#3f3f46")
         border_subtle = pal.get("border_subtle", border)
         primary = pal.get("primary", "#0284c7")
+        text = pal.get("text", "#f4f4f5")
         text_sec = pal.get("text_secondary", "#a1a1aa")
 
         mode_color = primary if _relative_luminance(sunken) > 0.45 else pal.get("accent", "#38bdf8")
-        self.lbl_mode.setStyleSheet(f"font-size: 11px; font-weight: 600; color: {mode_color}; background: transparent;")
         self.lbl_busy.setStyleSheet(f"font-size: 11px; color: {text_sec}; background: transparent;")
-        self.lbl_attachment.setStyleSheet(f"font-size: 11px; color: {mode_color}; background: transparent;")
+        self.lbl_attachment.setStyleSheet(f"font-size: 11px; font-weight: 600; color: {mode_color}; background: transparent;")
+        self.header_divider.setStyleSheet(
+            f"QFrame#IntentHeaderDivider {{ background-color: {border_subtle}; border: none; max-height: 1px; }}"
+        )
 
         container = self.widget()
         if container is not None:
@@ -1219,13 +1538,44 @@ class IntentChatDock(QDockWidget):
                 f"background-color: {raised}; border: 1px solid {border_subtle}; border-radius: 5px; padding: 0px; "
                 f"}} "
                 f"QPushButton#IntentHeaderIconBtn:hover {{ "
-                f"border-color: {primary}; background-color: {pal.get('surface', raised)}; "
+                f"border-color: {primary}; background-color: {surface}; "
                 f"}} "
                 f"QPushButton#IntentHeaderIconBtn:disabled {{ "
                 f"background-color: transparent; border-color: {border_subtle}; "
+                f"}} "
+                f"QPushButton#IntentGhostIconBtn {{ "
+                f"background-color: transparent; border: 1px solid transparent; border-radius: 5px; padding: 0px; "
+                f"}} "
+                f"QPushButton#IntentGhostIconBtn:hover {{ "
+                f"background-color: {raised}; border-color: {border_subtle}; "
+                f"}} "
+                f"QPushButton#IntentGhostIconBtn:pressed {{ "
+                f"background-color: {surface}; "
+                f"}} "
+                f"QPushButton#IntentGhostIconBtn:disabled {{ "
+                f"background-color: transparent; border-color: transparent; "
+                f"}} "
+                f"QPushButton#IntentAttachBtn {{ "
+                f"background-color: transparent; border: 1px solid transparent; border-radius: 5px; padding: 3px 8px; "
+                f"}} "
+                f"QPushButton#IntentAttachBtn:hover {{ "
+                f"background-color: {surface}; border-color: {border_subtle}; "
+                f"}} "
+                f"QFrame#IntentAttachBanner {{ "
+                f"background-color: {raised}; border: 1px solid {border_subtle}; border-radius: 6px; "
+                f"}} "
+                f"QFrame#IntentComposerFrame {{ "
+                f"background-color: {raised}; border: 1px solid {border}; border-radius: 8px; "
+                f"}} "
+                f"QFrame#IntentComposerFrame[focused='true'] {{ "
+                f"border-color: {primary}; "
+                f"}} "
+                f"QPlainTextEdit#IntentComposerInput {{ "
+                f"background-color: transparent; color: {text}; border: none; padding: 2px 4px; "
                 f"}}"
             )
 
+        self.model_chip.apply_theme(pal)
         self.scroll.setStyleSheet(
             f"QScrollArea#IntentFeedScroll {{ "
             f"background-color: {sunken}; border: 1px solid {border}; border-radius: 6px; "
@@ -1531,13 +1881,17 @@ class IntentChatDock(QDockWidget):
             prev_w.reject_requested.connect(self._on_preview_reject)
             self._insert_feed_card(prev_w)
 
-    def _insert_feed_card(self, widget: QWidget) -> None:
+    def _insert_feed_card(self, widget: QWidget, animate: bool = True) -> None:
         insert_idx = max(0, self.feed_layout.count() - 1)
         self.feed_layout.insertWidget(insert_idx, widget)
         self._extra_cards.append(widget)
-        bar = self.scroll.verticalScrollBar()
-        if bar is not None:
-            bar.setValue(bar.maximum())
+        if animate:
+            fade_in_widget(widget, duration_ms=150)
+            smooth_scroll_to_bottom(self.scroll, duration_ms=150)
+        else:
+            bar = self.scroll.verticalScrollBar()
+            if bar is not None:
+                bar.setValue(bar.maximum())
 
     def _append_bubble(
         self,
@@ -1548,6 +1902,7 @@ class IntentChatDock(QDockWidget):
         awaiting_confirmation: bool = False,
         message_index: int = -1,
         retry_prompt: Optional[str] = None,
+        animate: bool = True,
     ) -> _IntentBubble:
         bubble = _IntentBubble(
             role=role,
@@ -1568,9 +1923,13 @@ class IntentChatDock(QDockWidget):
         self.feed_layout.insertWidget(insert_idx, bubble)
         self._bubbles.append(bubble)
 
-        bar = self.scroll.verticalScrollBar()
-        if bar is not None:
-            bar.setValue(bar.maximum())
+        if animate:
+            fade_in_widget(bubble, duration_ms=150)
+            smooth_scroll_to_bottom(self.scroll, duration_ms=150)
+        else:
+            bar = self.scroll.verticalScrollBar()
+            if bar is not None:
+                bar.setValue(bar.maximum())
         return bubble
 
     def _rebuild_feed_from_session(self) -> None:
@@ -1597,6 +1956,7 @@ class IntentChatDock(QDockWidget):
                 steps_summary=summary if summary != msg.text else "",
                 awaiting_confirmation=is_last_pending_confirm,
                 message_index=idx if msg.role == "user" else -1,
+                animate=False,
             )
             if is_last_pending_confirm:
                 bubble.confirm_clicked.connect(self.confirm_pending_plan)
@@ -1608,7 +1968,7 @@ class IntentChatDock(QDockWidget):
             form_w = _ClarificationFormWidget(self.conversation.active_form, parent=self.feed_container)
             form_w.submitted.connect(self._on_form_submitted)
             form_w.cancelled.connect(self._on_form_cancelled)
-            self._insert_feed_card(form_w)
+            self._insert_feed_card(form_w, animate=False)
             self._active_form_widget = form_w
 
         # Restore active image preview card if bytes or safe temp file exist
@@ -1633,7 +1993,7 @@ class IntentChatDock(QDockWidget):
                 prev_w.import_requested.connect(self._on_preview_import)
                 prev_w.regenerate_requested.connect(self._on_preview_regenerate)
                 prev_w.reject_requested.connect(self._on_preview_reject)
-                self._insert_feed_card(prev_w)
+                self._insert_feed_card(prev_w, animate=False)
 
     def _clear_feed_widgets(self) -> None:
         for b in self._bubbles:
@@ -1647,7 +2007,7 @@ class IntentChatDock(QDockWidget):
         self._active_form_widget = None
 
     def _set_busy(self, busy: bool) -> None:
-        self.busy_bar.setVisible(busy)
+        animate_expand_collapse(self.busy_bar, busy, duration_ms=120)
         self.input_edit.setEnabled(not busy)
         self.btn_send.setEnabled(not busy)
         self.btn_attach.setEnabled(not busy)
@@ -1701,14 +2061,17 @@ class IntentChatDock(QDockWidget):
             self._update_mode_label()
 
     def _update_mode_label(self) -> None:
-        if self.preferences.ai_enabled and self.preferences.mode == "ai":
-            txt = t("panel.intent.mode_ai", model=self.preferences.model, default=f"AI Mode ({self.preferences.model})")
-        else:
-            txt = t("panel.intent.mode_native", default="Native Offline Mode")
-        if self.image_preferences.enabled and self.image_preferences.provider_type != "none":
-            txt += f" | Img: {self.image_preferences.provider_type}"
-        self.lbl_mode.setText(txt)
-        self.lbl_mode.setToolTip(txt)
+        is_fa = get_localization_manager().is_rtl
+        ai_active = bool(self.preferences.ai_enabled and self.preferences.mode == "ai")
+        self.model_chip.set_identity(
+            ai_active=ai_active,
+            provider_type=self.preferences.provider_type,
+            model=self.preferences.model,
+            img_enabled=self.image_preferences.enabled,
+            img_provider=self.image_preferences.provider_type,
+            img_model=self.image_preferences.model,
+            is_fa=is_fa,
+        )
 
     def retranslate_ui(self) -> None:
         lm = get_localization_manager()

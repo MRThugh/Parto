@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
 )
 from parto.shortcuts.manager import get_shortcut_manager, ShortcutDefinition
-from parto.localization import t
+from parto.localization import get_localization_manager, t
 
 
 class KeySequenceInputDialog(QDialog):
@@ -36,7 +36,9 @@ class KeySequenceInputDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(t("dialog.shortcuts.edit_title", action=action_name, default=f"Edit Shortcut — {action_name}"))
         self.setModal(True)
-        self.setFixedWidth(360)
+        self.setMinimumWidth(360)
+        self.resize(400, 175)
+        self.setLayoutDirection(Qt.RightToLeft if get_localization_manager().is_rtl else Qt.LeftToRight)
 
         layout = QVBoxLayout(self)
         layout.setSpacing(12)
@@ -70,14 +72,14 @@ class ShortcutsDialog(QDialog):
         self.setWindowTitle(t("dialog.shortcuts.title", default="Keyboard Shortcuts — Parto"))
         self.setModal(True)
         self.setMinimumSize(660, 480)
-        self.resize(720, 520)
+        self.resize(740, 540)
+        self.setLayoutDirection(Qt.RightToLeft if get_localization_manager().is_rtl else Qt.LeftToRight)
 
         self._shortcuts_data: List[ShortcutDefinition] = []
         self._init_ui()
         self._populate_table()
 
         try:
-            from parto.localization import get_localization_manager
             self._lm = get_localization_manager()
             if hasattr(self._lm, "locale_changed"):
                 self._lm.locale_changed.connect(self.retranslate_ui)
@@ -114,17 +116,21 @@ class ShortcutsDialog(QDialog):
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(10)
 
+        ctrl_min_h = max(28, self.fontMetrics().height() + 10)
+
         # Search Bar and Category Row
         top_row = QHBoxLayout()
         top_row.setSpacing(8)
 
         self.search_input = QLineEdit(self)
+        self.search_input.setMinimumHeight(ctrl_min_h)
         self.search_input.setPlaceholderText(t("dialog.shortcuts.filter_placeholder", default="Filter shortcuts by action, key, or category..."))
         self.search_input.setClearButtonEnabled(True)
         self.search_input.textChanged.connect(self._populate_table)
         top_row.addWidget(self.search_input, stretch=3)
 
         self.category_combo = QComboBox(self)
+        self.category_combo.setMinimumHeight(ctrl_min_h)
         self._init_categories()
         self.category_combo.currentIndexChanged.connect(self._populate_table)
         top_row.addWidget(self.category_combo, stretch=2)
@@ -145,6 +151,7 @@ class ShortcutsDialog(QDialog):
         self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
         self.table.verticalHeader().setVisible(False)
+        self.table.verticalHeader().setDefaultSectionSize(max(28, self.fontMetrics().height() + 10))
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.table.setSelectionBehavior(QTableWidget.SelectRows)
         self.table.doubleClicked.connect(self._on_edit_selected)
@@ -155,21 +162,25 @@ class ShortcutsDialog(QDialog):
         btn_layout.setSpacing(8)
 
         self.btn_edit = QPushButton(t("dialog.shortcuts.edit_btn", default="Edit Shortcut..."), self)
+        self.btn_edit.setMinimumHeight(ctrl_min_h)
         self.btn_edit.setToolTip(t("dialog.shortcuts.edit_tip", default="Customize the selected action's shortcut key combination"))
         self.btn_edit.clicked.connect(self._on_edit_selected)
         btn_layout.addWidget(self.btn_edit)
 
         self.btn_clear = QPushButton(t("dialog.shortcuts.clear_btn", default="Clear"), self)
+        self.btn_clear.setMinimumHeight(ctrl_min_h)
         self.btn_clear.setToolTip(t("dialog.shortcuts.clear_tip", default="Remove keyboard shortcut from selected action"))
         self.btn_clear.clicked.connect(self._on_clear_selected)
         btn_layout.addWidget(self.btn_clear)
 
         self.btn_reset_action = QPushButton(t("dialog.shortcuts.reset_action_btn", default="Reset Action"), self)
+        self.btn_reset_action.setMinimumHeight(ctrl_min_h)
         self.btn_reset_action.setToolTip(t("dialog.shortcuts.reset_action_tip", default="Reset selected action to factory default shortcut"))
         self.btn_reset_action.clicked.connect(self._on_reset_selected_action)
         btn_layout.addWidget(self.btn_reset_action)
 
         self.btn_reset_all = QPushButton(t("dialog.shortcuts.reset_all_btn", default="Reset All to Defaults"), self)
+        self.btn_reset_all.setMinimumHeight(ctrl_min_h)
         self.btn_reset_all.setToolTip(t("dialog.shortcuts.reset_all_tip", default="Restore all application shortcuts to default bindings"))
         self.btn_reset_all.clicked.connect(self._on_reset_all)
         btn_layout.addWidget(self.btn_reset_all)
@@ -178,6 +189,7 @@ class ShortcutsDialog(QDialog):
 
         self.btn_close = QPushButton(t("dialog.common.close", default="Close"), self)
         self.btn_close.setObjectName("PrimaryAction")
+        self.btn_close.setMinimumHeight(ctrl_min_h)
         self.btn_close.clicked.connect(self.accept)
         btn_layout.addWidget(self.btn_close)
 

@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QWidget,
 )
-from parto.localization import t
+from parto.localization import get_localization_manager, t
 
 
 class ImageInfoDialog(QDialog):
@@ -33,12 +33,12 @@ class ImageInfoDialog(QDialog):
         self.setModal(True)
         self.setMinimumSize(480, 380)
         self.resize(520, 420)
+        self.setLayoutDirection(Qt.RightToLeft if get_localization_manager().is_rtl else Qt.LeftToRight)
         self.metadata = metadata
 
         self._init_ui()
 
         try:
-            from parto.localization import get_localization_manager
             self._lm = get_localization_manager()
             if hasattr(self._lm, "locale_changed"):
                 self._lm.locale_changed.connect(self.retranslate_ui)
@@ -68,6 +68,8 @@ class ImageInfoDialog(QDialog):
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
         self.table.verticalHeader().setVisible(False)
+        ctrl_min_h = max(28, self.fontMetrics().height() + 10)
+        self.table.verticalHeader().setDefaultSectionSize(ctrl_min_h)
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.table.setSelectionBehavior(QTableWidget.SelectRows)
 
@@ -79,6 +81,7 @@ class ImageInfoDialog(QDialog):
         btn_layout.setSpacing(10)
 
         self.copy_path_btn = QPushButton(t("dialog.info.copy_path", default="Copy File Path"), self)
+        self.copy_path_btn.setMinimumHeight(ctrl_min_h)
         self.copy_path_btn.clicked.connect(self._copy_path)
         btn_layout.addWidget(self.copy_path_btn)
 
@@ -86,6 +89,7 @@ class ImageInfoDialog(QDialog):
 
         self.close_btn = QPushButton(t("dialog.common.close", default="Close"), self)
         self.close_btn.setObjectName("PrimaryAction")
+        self.close_btn.setMinimumHeight(ctrl_min_h)
         self.close_btn.clicked.connect(self.accept)
         btn_layout.addWidget(self.close_btn)
 

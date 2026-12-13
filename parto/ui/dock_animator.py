@@ -11,6 +11,7 @@ from typing import Any, Optional
 from PySide6.QtCore import Qt, QObject, QVariantAnimation, QEasingCurve, Signal
 from PySide6.QtWidgets import QMainWindow, QDockWidget, QWidget
 from shiboken6 import isValid as _qt_is_valid
+from .animations import is_reduced_motion
 
 
 def _is_alive(obj: Any) -> bool:
@@ -92,8 +93,8 @@ class DockAnimator(QObject):
         self._target_visible = visible
         container = self.dock.widget()
 
-        # Floating docks, missing containers, or non-animated requests
-        if self.dock.isFloating() or not container or not animate:
+        # Floating docks, missing containers, reduced motion, or non-animated requests
+        if self.dock.isFloating() or not container or not animate or is_reduced_motion():
             if self.is_animating() and self.anim:
                 self.anim.stop()
             container.setMaximumWidth(16777215) if container else None

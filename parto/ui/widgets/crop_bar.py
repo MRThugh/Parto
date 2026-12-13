@@ -53,22 +53,26 @@ class CropBar(QWidget):
 
         self.ratio_combo = QComboBox(self)
         self.ratio_combo.setToolTip(t("crop.ratio_tip", default="Constrain crop box proportions"))
+        self.ratio_combo.setMinimumHeight(max(26, self.ratio_combo.fontMetrics().height() + 8))
         self._populate_ratios()
         self.ratio_combo.currentIndexChanged.connect(self._on_index_changed)
         layout.addWidget(self.ratio_combo)
 
         self.size_label = QLabel("", self)
+        self.size_label.setLayoutDirection(Qt.LeftToRight)
         layout.addWidget(self.size_label)
 
         layout.addSpacing(6)
 
         self.apply_btn = QPushButton(t("crop.apply"), self)
         self.apply_btn.setObjectName("PrimaryAction")
+        self.apply_btn.setMinimumHeight(max(26, self.apply_btn.fontMetrics().height() + 8))
         self.apply_btn.setToolTip(t("crop.apply_tip", default="Apply Crop (Enter)"))
         self.apply_btn.clicked.connect(self.apply_clicked.emit)
         layout.addWidget(self.apply_btn)
 
         self.cancel_btn = QPushButton(t("crop.cancel"), self)
+        self.cancel_btn.setMinimumHeight(max(26, self.cancel_btn.fontMetrics().height() + 8))
         self.cancel_btn.setToolTip(t("crop.cancel_tip", default="Cancel Crop (Esc)"))
         self.cancel_btn.clicked.connect(self.cancel_clicked.emit)
         layout.addWidget(self.cancel_btn)

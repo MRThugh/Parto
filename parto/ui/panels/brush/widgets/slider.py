@@ -46,13 +46,14 @@ class LabeledSliderSpinRow(QWidget):
         self._updating = False
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 1, 0, 2)
-        outer.setSpacing(3)
+        outer.setContentsMargins(0, 2, 0, 3)
+        outer.setSpacing(4)
 
         self.label = QLabel(label, self)
         self.label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         self.label.setMinimumWidth(0)
         self.label.setWordWrap(True)
+        self.label.setContentsMargins(0, 1, 0, 1)
         self.label.setStyleSheet("font-size: 11px; font-weight: 500;")
         outer.addWidget(self.label)
 
@@ -68,11 +69,11 @@ class LabeledSliderSpinRow(QWidget):
         control_row.addWidget(self.slider, 1)
 
         self.spin = QSpinBox(self)
+        self.spin.setLayoutDirection(Qt.LeftToRight)
         self.spin.setRange(min_val, max_val)
         self.spin.setValue(default_val)
         self.spin.setSuffix(suffix)
         self.spin.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        self.spin.setFixedHeight(24)
         self._update_spin_width()
         control_row.addWidget(self.spin)
 
@@ -96,11 +97,12 @@ class LabeledSliderSpinRow(QWidget):
         text_w = max(fm.horizontalAdvance(sample_max), fm.horizontalAdvance(sample_min))
         # Account for left padding (6px), spinner button width + right padding (22px), frame/safety buffer (12px)
         self.spin.setFixedWidth(max(68, text_w + 40))
+        self.spin.setMinimumHeight(max(26, fm.height() + 8))
 
     def _apply_theme(self) -> None:
         pal = get_theme_manager().get_palette()
         self.label.setStyleSheet(
-            f"font-size: 11px; font-weight: 500; color: {pal.get('text', '#f4f4f5')};"
+            f"font-size: 11px; font-weight: 500; color: {pal.get('text', '#f4f4f5')}; padding: 1px 0px;"
         )
         self._update_spin_width()
 

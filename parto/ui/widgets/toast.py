@@ -1,6 +1,7 @@
 # parto/ui/widgets/toast.py
 """
-Parto v0.3.0 - Floating Toast Feedback Notification
+Parto v0.4.1 - Floating Toast Feedback Notification
+Reduced-motion-aware fade transitions and multi-line safe wrapping for EN/FA.
 Author: Ali Kamrani (MRThugh)
 """
 
@@ -8,7 +9,7 @@ from __future__ import annotations
 from typing import Optional
 from PySide6.QtCore import Qt, QTimer, QPropertyAnimation, QEasingCurve
 from PySide6.QtWidgets import QWidget, QLabel, QHBoxLayout, QGraphicsOpacityEffect
-from parto.themes.manager import get_theme_manager
+from parto.ui.animations import is_reduced_motion
 
 
 class Toast(QWidget):
@@ -26,14 +27,15 @@ class Toast(QWidget):
 
         self.label = QLabel("", self)
         self.label.setAlignment(Qt.AlignCenter)
-        self.label.setStyleSheet("font-weight: 500; font-size: 13px; background: transparent; border: none;")
+        self.label.setWordWrap(True)
+        self.label.setStyleSheet("font-weight: 500; font-size: 13px; background: transparent; border: none; padding: 1px 0px;")
         layout.addWidget(self.label)
 
         self.opacity_effect = QGraphicsOpacityEffect(self)
         self.setGraphicsEffect(self.opacity_effect)
 
         self.anim = QPropertyAnimation(self.opacity_effect, b"opacity", self)
-        self.anim.setDuration(220)
+        self.anim.setDuration(200)
         self.anim.setEasingCurve(QEasingCurve.OutCubic)
         self.anim.finished.connect(self._on_anim_finished)
         self._is_fading_out: bool = False
@@ -46,29 +48,42 @@ class Toast(QWidget):
 
     def show_message(self, text: str, duration_ms: int = 2400) -> None:
         """Display toast message centered at bottom of parent widget."""
+        if self.parentWidget():
+            max_w = max(220, self.parentWidget().width() - 48)
+            self.setMaximumWidth(max_w)
+            self.label.setMaximumWidth(max(180, max_w - 36))
+
         self.label.setText(text)
         self.adjustSize()
 
         if self.parentWidget():
             pw = self.parentWidget().width()
             ph = self.parentWidget().height()
-            w = self.width()
+            w = min(self.width(), max(220, pw - 24))
             h = self.height()
-            self.move((pw - w) // 2, ph - h - 50)
+            self.move(max(12, (pw - w) // 2), max(12, ph - h - 50))
 
         self._is_fading_out = False
         self.show()
         self.raise_()
         self.anim.stop()
-        self.anim.setStartValue(0.0)
-        self.anim.setEndValue(1.0)
-        self.anim.start()
+
+        if is_reduced_motion():
+            self.opacity_effect.setOpacity(1.0)
+        else:
+            self.anim.setStartValue(0.0)
+            self.anim.setEndValue(1.0)
+            self.anim.start()
 
         self.timer.start(duration_ms)
 
     def _fade_out(self):
         self._is_fading_out = True
         self.anim.stop()
+        if is_reduced_motion():
+            self._is_fading_out = False
+            self.hide()
+            return
         self.anim.setStartValue(1.0)
         self.anim.setEndValue(0.0)
         self.anim.start()

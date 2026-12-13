@@ -1,7 +1,8 @@
 # parto/ui/panels/layers_panel.py
 """
-Parto v0.3.0 - Multi-Layer Stack Management Dock Panel
-Vector-only icons, custom interactive layer rows, theme-aware controls, and opacity slider.
+Parto v0.4.1 - Multi-Layer Stack Management Dock Panel
+HiDPI vector icons, integrated transparent visibility toggles, font-metric row
+heights, theme-aware contrast, and smooth opacity control.
 Author: Ali Kamrani (MRThugh)
 """
 
@@ -28,7 +29,7 @@ from parto.localization import t
 
 
 class LayerItemWidget(QWidget):
-    """Custom row widget for layer items in the list with vector eye toggle button."""
+    """Custom row widget for layer items with integrated transparent visibility icon."""
 
     def __init__(
         self,
@@ -40,46 +41,54 @@ class LayerItemWidget(QWidget):
         parent: Optional[QWidget] = None,
     ):
         super().__init__(parent)
+        self.setObjectName("LayerRowWidget")
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.doc_idx = doc_idx
         self.visible_state = visible
         self.on_toggle_vis = on_toggle_vis
         self._full_name = name
-        self.setMinimumHeight(28)
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(6, 2, 8, 2)
+        layout.setContentsMargins(6, 4, 8, 4)
         layout.setSpacing(8)
 
-        # Visibility Toggle Button (Vector Eye / Eye-off)
+        # Visibility Toggle Button (Integrated Icon-Only Transparent Control)
         self.vis_btn = QToolButton(self)
+        self.vis_btn.setObjectName("LayerVisButton")
         self.vis_btn.setFixedSize(22, 22)
-        self.vis_btn.setIconSize(QSize(15, 15))
-        self.vis_btn.setAutoRaise(True)
+        self.vis_btn.setIconSize(QSize(16, 16))
+        self.vis_btn.setAutoRaise(False)
+        self.vis_btn.setFocusPolicy(Qt.StrongFocus)
         self.vis_btn.setCursor(Qt.PointingHandCursor)
         self.vis_btn.setToolTip(t("panel.layers.toggle_vis", default="Toggle Layer Visibility"))
         self.vis_btn.clicked.connect(self._on_vis_clicked)
-        layout.addWidget(self.vis_btn)
+        layout.addWidget(self.vis_btn, 0, Qt.AlignVCenter)
 
-        # Layer Name Label (elides gracefully without pushing opacity readout off-row)
+        # Layer Name Label (elides cleanly without clipping descenders or crowding opacity)
         self.name_label = QLabel(name, self)
         self.name_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.name_label.setMinimumWidth(0)
-        layout.addWidget(self.name_label, 1)
+        layout.addWidget(self.name_label, 1, Qt.AlignVCenter)
 
-        # Opacity indicator if < 100%
+        # Opacity readout when < 100%
         self.pct_label = QLabel(self)
+        self.pct_label.setLayoutDirection(Qt.LeftToRight)
         self.pct_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        layout.addWidget(self.pct_label)
+        layout.addWidget(self.pct_label, 0, Qt.AlignVCenter)
 
         self.apply_theme()
         self.update_row(doc_idx, name, visible, opacity)
+
+    def preferred_row_height(self) -> int:
+        fm = self.name_label.fontMetrics()
+        return max(32, fm.height() + 14)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self._update_elided_name()
 
     def _update_elided_name(self) -> None:
-        avail = max(40, self.name_label.width()) if self.name_label.width() > 0 else 140
+        avail = max(40, self.name_label.width()) if self.name_label.width() > 0 else 150
         elided = self.name_label.fontMetrics().elidedText(self._full_name, Qt.ElideRight, avail)
         self.name_label.setText(elided)
 
@@ -101,8 +110,32 @@ class LayerItemWidget(QWidget):
         pal = get_theme_manager().get_palette()
         text_col = pal.get("text", "#f4f4f5")
         text_sec = pal.get("text_secondary", pal.get("text_muted", "#a1a1aa"))
-        self.name_label.setStyleSheet(f"font-size: 12px; font-weight: 500; color: {text_col}; background: transparent;")
-        self.pct_label.setStyleSheet(f"font-size: 11px; color: {text_sec}; background: transparent;")
+        hover_bg = pal.get("surface_raised", "#3f3f46")
+        border_subtle = pal.get("border_subtle", "#2e2e33")
+        focus_col = pal.get("border_focus", "#0284c7")
+
+        self.setStyleSheet(
+            f"QWidget#LayerRowWidget {{ background: transparent; }} "
+            f"QToolButton#LayerVisButton {{ "
+            f"background-color: transparent; border: 1px solid transparent; border-radius: 4px; padding: 0px; margin: 0px; "
+            f"}} "
+            f"QToolButton#LayerVisButton:hover {{ "
+            f"background-color: {hover_bg}; border-color: {border_subtle}; "
+            f"}} "
+            f"QToolButton#LayerVisButton:pressed {{ "
+            f"background-color: {border_subtle}; "
+            f"}} "
+            f"QToolButton#LayerVisButton:focus {{ "
+            f"border-color: {focus_col}; "
+            f"}}"
+        )
+        self.name_label.setStyleSheet(
+            f"font-size: 12px; font-weight: 500; color: {text_col}; background: transparent; padding: 1px 0px;"
+        )
+        self.pct_label.setStyleSheet(
+            f"font-size: 11px; color: {text_sec}; background: transparent; padding: 1px 0px;"
+        )
+        self.setMinimumHeight(self.preferred_row_height() - 2)
         self._update_eye_icon()
 
     def retranslate_ui(self):
@@ -113,7 +146,10 @@ class LayerItemWidget(QWidget):
         icon_color = get_theme_manager().get_icon_color()
         dim_color = pal.get("icon_dim", pal.get("text_muted", "#71717a"))
         icon_name = "eye" if self.visible_state else "eye-off"
-        self.vis_btn.setIcon(get_parto_icon(icon_name, icon_color if self.visible_state else dim_color, 15))
+        self.vis_btn.setIcon(get_parto_icon(icon_name, icon_color if self.visible_state else dim_color, 16))
+        self.vis_btn.setAccessibleName(
+            t("panel.layers.toggle_vis", default="Toggle Layer Visibility")
+        )
 
     def _on_vis_clicked(self):
         self.on_toggle_vis(self.doc_idx, not self.visible_state)
@@ -147,7 +183,7 @@ class LayersDock(QDockWidget):
         op_layout = QHBoxLayout()
         op_layout.setSpacing(8)
         self.op_lbl = QLabel(t("panel.layers.opacity", default="Opacity:"), self)
-        self.op_lbl.setStyleSheet("font-size: 12px; font-weight: 500;")
+        self.op_lbl.setStyleSheet("font-size: 12px; font-weight: 500; background: transparent;")
         op_layout.addWidget(self.op_lbl)
 
         self.opacity_slider = QSlider(Qt.Horizontal, self)
@@ -160,9 +196,10 @@ class LayersDock(QDockWidget):
         op_layout.addWidget(self.opacity_slider, 1)
 
         self.opacity_label = QLabel("100%", self)
+        self.opacity_label.setLayoutDirection(Qt.LeftToRight)
         self.opacity_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        self.opacity_label.setFixedWidth(max(38, self.opacity_label.fontMetrics().horizontalAdvance("100%") + 8))
-        self.opacity_label.setStyleSheet("font-size: 11px; font-weight: 600;")
+        self.opacity_label.setFixedWidth(max(38, self.opacity_label.fontMetrics().horizontalAdvance("100%") + 10))
+        self.opacity_label.setStyleSheet("font-size: 11px; font-weight: 600; background: transparent;")
         op_layout.addWidget(self.opacity_label)
         layout.addLayout(op_layout)
 
@@ -170,6 +207,7 @@ class LayersDock(QDockWidget):
         self.layer_list = QListWidget(self)
         self.layer_list.setObjectName("LayersList")
         self.layer_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.layer_list.setSpacing(2)
         self.layer_list.currentRowChanged.connect(self._on_list_row_changed)
         layout.addWidget(self.layer_list, 1)
 
@@ -180,6 +218,7 @@ class LayersDock(QDockWidget):
 
         def _make_action_btn(tooltip_text: str, slot) -> QToolButton:
             btn = QToolButton(self)
+            btn.setObjectName("LayersActionBtn")
             btn.setFixedSize(26, 26)
             btn.setIconSize(QSize(16, 16))
             btn.setAutoRaise(True)
@@ -225,6 +264,27 @@ class LayersDock(QDockWidget):
         icon_color = get_theme_manager().get_icon_color()
         danger = pal.get("danger", "#ef4444")
         border_subtle = pal.get("border_subtle", "#27272a")
+        surface = pal.get("surface", "#27272a")
+        raised = pal.get("surface_raised", "#3f3f46")
+        sunken = pal.get("surface_sunken", "#141416")
+        primary = pal.get("primary", "#0284c7")
+        text_col = pal.get("text", "#f4f4f5")
+        border = pal.get("border", "#3f3f46")
+
+        self.layer_list.setStyleSheet(
+            f"QListWidget#LayersList {{ "
+            f"background-color: {surface}; border: 1px solid {border}; border-radius: 6px; padding: 4px; "
+            f"}} "
+            f"QListWidget#LayersList::item {{ "
+            f"border-radius: 5px; padding: 0px; border: 1px solid transparent; "
+            f"}} "
+            f"QListWidget#LayersList::item:hover {{ "
+            f"background-color: {sunken}; "
+            f"}} "
+            f"QListWidget#LayersList::item:selected {{ "
+            f"background-color: {raised}; color: {text_col}; border: 1px solid {border_subtle}; border-left: 3px solid {primary}; "
+            f"}}"
+        )
 
         self.add_btn.setIcon(get_parto_icon("layer-add", icon_color, 16))
         self.dup_btn.setIcon(get_parto_icon("layer-duplicate", icon_color, 16))
@@ -276,12 +336,12 @@ class LayersDock(QDockWidget):
                 widget = self.layer_list.itemWidget(item)
                 if isinstance(widget, LayerItemWidget):
                     widget.update_row(doc_idx, layer.name, layer.visible, layer.opacity)
+                    item.setSizeHint(QSize(0, widget.preferred_row_height()))
         else:
             self.layer_list.clear()
             for doc_idx in reversed(range(len(layers))):
                 layer = layers[doc_idx]
                 item = QListWidgetItem(self.layer_list)
-                item.setSizeHint(QSize(0, 32))
                 item.setData(Qt.UserRole, doc_idx)
                 item.setData(Qt.UserRole + 1, layer.id)
 
@@ -293,6 +353,7 @@ class LayersDock(QDockWidget):
                     on_toggle_vis=self._on_toggle_visibility,
                     parent=self.layer_list,
                 )
+                item.setSizeHint(QSize(0, row_widget.preferred_row_height()))
                 self.layer_list.setItemWidget(item, row_widget)
 
         # Select corresponding visual row for active layer index

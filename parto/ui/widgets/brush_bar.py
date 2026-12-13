@@ -324,10 +324,13 @@ class BrushBar(QWidget):
         size_layout.addWidget(self.slider_size)
 
         self.spin_size = QSpinBox(self)
+        self.spin_size.setLayoutDirection(Qt.LeftToRight)
         self.spin_size.setRange(1, 500)
         self.spin_size.setValue(8)
         self.spin_size.setSuffix(" px")
-        self.spin_size.setFixedWidth(max(72, self.spin_size.fontMetrics().horizontalAdvance("500 px") + 40))
+        fm_sz = self.spin_size.fontMetrics()
+        self.spin_size.setFixedWidth(max(72, fm_sz.horizontalAdvance("500 px") + 40))
+        self.spin_size.setMinimumHeight(max(26, fm_sz.height() + 8))
         self.spin_size.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         size_layout.addWidget(self.spin_size)
 
@@ -355,10 +358,13 @@ class BrushBar(QWidget):
         dynamics_layout.addWidget(self.slider_opacity)
 
         self.spin_opacity = QSpinBox(self)
+        self.spin_opacity.setLayoutDirection(Qt.LeftToRight)
         self.spin_opacity.setRange(1, 100)
         self.spin_opacity.setValue(100)
         self.spin_opacity.setSuffix(" %")
-        self.spin_opacity.setFixedWidth(max(70, self.spin_opacity.fontMetrics().horizontalAdvance("100 %") + 40))
+        fm_op = self.spin_opacity.fontMetrics()
+        self.spin_opacity.setFixedWidth(max(70, fm_op.horizontalAdvance("100 %") + 40))
+        self.spin_opacity.setMinimumHeight(max(26, fm_op.height() + 8))
         self.spin_opacity.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         dynamics_layout.addWidget(self.spin_opacity)
 
@@ -379,10 +385,13 @@ class BrushBar(QWidget):
         dynamics_layout.addWidget(self.slider_hardness)
 
         self.spin_hardness = QSpinBox(self)
+        self.spin_hardness.setLayoutDirection(Qt.LeftToRight)
         self.spin_hardness.setRange(0, 100)
         self.spin_hardness.setValue(80)
         self.spin_hardness.setSuffix(" %")
-        self.spin_hardness.setFixedWidth(max(70, self.spin_hardness.fontMetrics().horizontalAdvance("100 %") + 40))
+        fm_hd = self.spin_hardness.fontMetrics()
+        self.spin_hardness.setFixedWidth(max(70, fm_hd.horizontalAdvance("100 %") + 40))
+        self.spin_hardness.setMinimumHeight(max(26, fm_hd.height() + 8))
         self.spin_hardness.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         dynamics_layout.addWidget(self.spin_hardness)
 

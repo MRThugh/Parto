@@ -55,7 +55,7 @@ class AdjustmentDock(QDockWidget):
         # Sliders group
         self.group = QGroupBox(t("panel.adjustments.title", default="Color Tuning"), container)
         g_layout = QVBoxLayout(self.group)
-        g_layout.setContentsMargins(10, 14, 10, 10)
+        g_layout.setContentsMargins(10, 16, 10, 10)
         g_layout.setSpacing(10)
 
         # Brightness (-100 to 100)
@@ -81,6 +81,7 @@ class AdjustmentDock(QDockWidget):
         self.compare_btn = QPushButton(t("panel.adjustments.compare", default="Hold to Compare Original"), container)
         self.compare_btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.compare_btn.setMinimumWidth(0)
+        self.compare_btn.setMinimumHeight(max(28, self.compare_btn.fontMetrics().height() + 10))
         self.compare_btn.pressed.connect(self._on_compare_pressed)
         self.compare_btn.released.connect(self._on_compare_released)
         layout.addWidget(self.compare_btn)
@@ -92,6 +93,7 @@ class AdjustmentDock(QDockWidget):
         self.reset_btn = QPushButton(t("panel.adjustments.reset", default="Reset All"), container)
         self.reset_btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.reset_btn.setMinimumWidth(0)
+        self.reset_btn.setMinimumHeight(max(28, self.reset_btn.fontMetrics().height() + 10))
         self.reset_btn.clicked.connect(self.reset_all)
         btn_layout.addWidget(self.reset_btn)
 
@@ -99,6 +101,7 @@ class AdjustmentDock(QDockWidget):
         self.apply_btn.setObjectName("PrimaryAction")
         self.apply_btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.apply_btn.setMinimumWidth(0)
+        self.apply_btn.setMinimumHeight(max(28, self.apply_btn.fontMetrics().height() + 10))
         self.apply_btn.clicked.connect(self._on_apply)
         btn_layout.addWidget(self.apply_btn)
 
@@ -114,9 +117,10 @@ class AdjustmentDock(QDockWidget):
         lbl = QLabel(label_text, self)
         lbl.setMinimumWidth(0)
         lbl.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        lbl.setStyleSheet("font-weight: 500; font-size: 12px;")
+        lbl.setStyleSheet("font-weight: 500; font-size: 12px; padding: 1px 0px;")
         val_lbl = QLabel("0%", self)
-        val_lbl.setMinimumWidth(42)
+        val_lbl.setLayoutDirection(Qt.LeftToRight)
+        val_lbl.setMinimumWidth(44)
         val_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         header_row.addWidget(lbl, 1)
         header_row.addWidget(val_lbl)

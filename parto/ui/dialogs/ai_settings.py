@@ -282,8 +282,15 @@ class AISettingsDialog(QDialog):
         root.setContentsMargins(14, 14, 14, 14)
         root.setSpacing(10)
 
+        fm = self.fontMetrics()
+        ctrl_min_h = max(28, fm.height() + 10)
+        self._ctrl_min_h = ctrl_min_h
+
         self.tabs = QTabWidget(self)
         self.tabs.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        tb = self.tabs.tabBar()
+        tb.setExpanding(False)
+        tb.setUsesScrollButtons(True)
         root.addWidget(self.tabs, 1)
 
         # === Tab 1: Intent Engine & Permissions (Scrollable) ===
@@ -307,6 +314,7 @@ class AISettingsDialog(QDialog):
         self.lbl_mode = QLabel(tab_intent)
         self.combo_mode = QComboBox(tab_intent)
         self._configure_combo(self.combo_mode)
+        self.combo_mode.setMinimumHeight(ctrl_min_h)
         self.combo_mode.addItem("", "native")
         self.combo_mode.addItem("", "ai")
         self.combo_mode.currentIndexChanged.connect(self._update_field_states)
@@ -315,6 +323,7 @@ class AISettingsDialog(QDialog):
         self.lbl_provider = QLabel(tab_intent)
         self.combo_provider = QComboBox(tab_intent)
         self._configure_combo(self.combo_provider)
+        self.combo_provider.setMinimumHeight(ctrl_min_h)
         for preset in list_supported_providers():
             self.combo_provider.addItem(preset.display_name_en, preset.provider_type)
         self.combo_provider.currentIndexChanged.connect(self._on_provider_changed)
@@ -322,11 +331,15 @@ class AISettingsDialog(QDialog):
 
         self.lbl_endpoint = QLabel(tab_intent)
         self.edit_endpoint = QLineEdit(tab_intent)
+        self.edit_endpoint.setLayoutDirection(Qt.LeftToRight)
+        self.edit_endpoint.setMinimumHeight(ctrl_min_h)
         self.edit_endpoint.setPlaceholderText("https://api.openai.com/v1")
         p_form.addRow(self.lbl_endpoint, self.edit_endpoint)
 
         self.lbl_model = QLabel(tab_intent)
         self.edit_model = QLineEdit(tab_intent)
+        self.edit_model.setLayoutDirection(Qt.LeftToRight)
+        self.edit_model.setMinimumHeight(ctrl_min_h)
         self.edit_model.setPlaceholderText("gpt-4o-mini")
         p_form.addRow(self.lbl_model, self.edit_model)
 
@@ -334,11 +347,15 @@ class AISettingsDialog(QDialog):
         key_row = QHBoxLayout()
         key_row.setSpacing(6)
         self.edit_api_key = QLineEdit(tab_intent)
+        self.edit_api_key.setLayoutDirection(Qt.LeftToRight)
+        self.edit_api_key.setMinimumHeight(ctrl_min_h)
         self.edit_api_key.setEchoMode(QLineEdit.Password)
         self.edit_api_key.textChanged.connect(self._on_api_key_typed)
         self.btn_toggle_key = QPushButton(tab_intent)
+        self.btn_toggle_key.setMinimumHeight(ctrl_min_h)
         self.btn_toggle_key.clicked.connect(self._on_toggle_key_visibility)
         self.btn_clear_key = QPushButton(tab_intent)
+        self.btn_clear_key.setMinimumHeight(ctrl_min_h)
         self.btn_clear_key.clicked.connect(self._on_clear_key)
         key_row.addWidget(self.edit_api_key, 1)
         key_row.addWidget(self.btn_toggle_key)
@@ -347,6 +364,8 @@ class AISettingsDialog(QDialog):
 
         self.lbl_timeout = QLabel(tab_intent)
         self.spin_timeout = QDoubleSpinBox(tab_intent)
+        self.spin_timeout.setLayoutDirection(Qt.LeftToRight)
+        self.spin_timeout.setMinimumHeight(ctrl_min_h)
         self.spin_timeout.setRange(2.0, 120.0)
         self.spin_timeout.setSingleStep(1.0)
         self.spin_timeout.setDecimals(0)
@@ -355,6 +374,7 @@ class AISettingsDialog(QDialog):
 
         test_row = QHBoxLayout()
         self.btn_test = QPushButton(tab_intent)
+        self.btn_test.setMinimumHeight(ctrl_min_h)
         self.btn_test.clicked.connect(self._on_test_connection)
         self.lbl_test_status = QLabel(tab_intent)
         self.lbl_test_status.setWordWrap(True)
@@ -421,6 +441,7 @@ class AISettingsDialog(QDialog):
         self.lbl_img_provider = QLabel(tab_img)
         self.combo_img_provider = QComboBox(tab_img)
         self._configure_combo(self.combo_img_provider)
+        self.combo_img_provider.setMinimumHeight(ctrl_min_h)
         for preset in list_image_gen_presets():
             self.combo_img_provider.addItem(preset.display_name_en, preset.provider_type)
         self.combo_img_provider.currentIndexChanged.connect(self._on_img_provider_changed)
@@ -428,21 +449,29 @@ class AISettingsDialog(QDialog):
 
         self.lbl_img_endpoint = QLabel(tab_img)
         self.edit_img_endpoint = QLineEdit(tab_img)
+        self.edit_img_endpoint.setLayoutDirection(Qt.LeftToRight)
+        self.edit_img_endpoint.setMinimumHeight(ctrl_min_h)
         ig_form.addRow(self.lbl_img_endpoint, self.edit_img_endpoint)
 
         self.lbl_img_model = QLabel(tab_img)
         self.edit_img_model = QLineEdit(tab_img)
+        self.edit_img_model.setLayoutDirection(Qt.LeftToRight)
+        self.edit_img_model.setMinimumHeight(ctrl_min_h)
         ig_form.addRow(self.lbl_img_model, self.edit_img_model)
 
         self.lbl_img_api_key = QLabel(tab_img)
         ig_key_row = QHBoxLayout()
         ig_key_row.setSpacing(6)
         self.edit_img_api_key = QLineEdit(tab_img)
+        self.edit_img_api_key.setLayoutDirection(Qt.LeftToRight)
+        self.edit_img_api_key.setMinimumHeight(ctrl_min_h)
         self.edit_img_api_key.setEchoMode(QLineEdit.Password)
         self.edit_img_api_key.textChanged.connect(self._on_img_key_typed)
         self.btn_toggle_img_key = QPushButton(tab_img)
+        self.btn_toggle_img_key.setMinimumHeight(ctrl_min_h)
         self.btn_toggle_img_key.clicked.connect(self._on_toggle_img_key_visibility)
         self.btn_clear_img_key = QPushButton(tab_img)
+        self.btn_clear_img_key.setMinimumHeight(ctrl_min_h)
         self.btn_clear_img_key.clicked.connect(self._on_clear_img_key)
         ig_key_row.addWidget(self.edit_img_api_key, 1)
         ig_key_row.addWidget(self.btn_toggle_img_key)
@@ -452,6 +481,7 @@ class AISettingsDialog(QDialog):
         self.lbl_img_aspect = QLabel(tab_img)
         self.combo_img_aspect = QComboBox(tab_img)
         self._configure_combo(self.combo_img_aspect)
+        self.combo_img_aspect.setMinimumHeight(ctrl_min_h)
         for ar in ("1:1", "16:9", "9:16", "4:3", "3:2", "2:3"):
             self.combo_img_aspect.addItem(ar, ar)
         ig_form.addRow(self.lbl_img_aspect, self.combo_img_aspect)
@@ -459,12 +489,15 @@ class AISettingsDialog(QDialog):
         self.lbl_img_style = QLabel(tab_img)
         self.combo_img_style = QComboBox(tab_img)
         self._configure_combo(self.combo_img_style)
+        self.combo_img_style.setMinimumHeight(ctrl_min_h)
         for st in ("natural", "cinematic", "photorealistic", "illustration", "anime", "oil_painting", "cyberpunk", "scifi", "minimalist", "3d_render"):
             self.combo_img_style.addItem(st, st)
         ig_form.addRow(self.lbl_img_style, self.combo_img_style)
 
         self.lbl_img_timeout = QLabel(tab_img)
         self.spin_img_timeout = QDoubleSpinBox(tab_img)
+        self.spin_img_timeout.setLayoutDirection(Qt.LeftToRight)
+        self.spin_img_timeout.setMinimumHeight(ctrl_min_h)
         self.spin_img_timeout.setRange(5.0, 300.0)
         self.spin_img_timeout.setSingleStep(5.0)
         self.spin_img_timeout.setDecimals(0)
@@ -473,6 +506,7 @@ class AISettingsDialog(QDialog):
 
         ig_test_row = QHBoxLayout()
         self.btn_test_img = QPushButton(tab_img)
+        self.btn_test_img.setMinimumHeight(ctrl_min_h)
         self.btn_test_img.clicked.connect(self._on_test_img_connection)
         self.lbl_img_test_status = QLabel(tab_img)
         self.lbl_img_test_status.setWordWrap(True)
@@ -514,9 +548,11 @@ class AISettingsDialog(QDialog):
         btn_row.setSpacing(8)
         btn_row.addStretch(1)
         self.btn_cancel = QPushButton(self.footer_bar)
+        self.btn_cancel.setMinimumHeight(ctrl_min_h)
         self.btn_cancel.clicked.connect(self.reject)
         self.btn_save = QPushButton(self.footer_bar)
         self.btn_save.setObjectName("PrimaryAction")
+        self.btn_save.setMinimumHeight(ctrl_min_h)
         self.btn_save.setDefault(True)
         self.btn_save.clicked.connect(self._on_save_clicked)
         btn_row.addWidget(self.btn_cancel)
@@ -538,6 +574,9 @@ class AISettingsDialog(QDialog):
         self._apply_theme_colors()
 
     def _cleanup_signals(self, *_) -> None:
+        if getattr(self, "_signals_cleaned", False):
+            return
+        self._signals_cleaned = True
         try:
             if hasattr(self, "_theme_manager"):
                 self._theme_manager.theme_changed.disconnect(self._on_theme_changed)

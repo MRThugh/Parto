@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 
 
 from parto.themes.manager import get_theme_manager
-from parto.localization import t
+from parto.localization import get_localization_manager, t
 
 
 class ResizeDialog(QDialog):
@@ -33,8 +33,9 @@ class ResizeDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(t("dialog.resize.title", default="Resize Image — Parto"))
         self.setModal(True)
-        self.setMinimumSize(420, 390)
-        self.resize(440, 410)
+        self.setMinimumSize(420, 410)
+        self.resize(450, 430)
+        self.setLayoutDirection(Qt.RightToLeft if get_localization_manager().is_rtl else Qt.LeftToRight)
 
         self.orig_w = max(1, current_width)
         self.orig_h = max(1, current_height)
@@ -67,9 +68,12 @@ class ResizeDialog(QDialog):
         layout.setContentsMargins(20, 20, 20, 20)
         layout.setSpacing(16)
 
+        ctrl_min_h = max(28, self.fontMetrics().height() + 10)
+
         # Dimension Inputs Group
         self.dim_group = QGroupBox(t("dialog.resize.dimensions_group", default="Dimensions (Pixels)"), self)
         dim_layout = QVBoxLayout(self.dim_group)
+        dim_layout.setContentsMargins(12, 16, 12, 12)
         dim_layout.setSpacing(12)
 
         # Width
@@ -77,6 +81,8 @@ class ResizeDialog(QDialog):
         self.w_lbl = QLabel(t("dialog.resize.width", default="Width:"), self)
         w_row.addWidget(self.w_lbl)
         self.width_spin = QSpinBox(self)
+        self.width_spin.setLayoutDirection(Qt.LeftToRight)
+        self.width_spin.setMinimumHeight(ctrl_min_h)
         self.width_spin.setRange(1, 65536)
         self.width_spin.setValue(self.orig_w)
         self.width_spin.valueChanged.connect(self._on_width_changed)
@@ -88,6 +94,8 @@ class ResizeDialog(QDialog):
         self.h_lbl = QLabel(t("dialog.resize.height", default="Height:"), self)
         h_row.addWidget(self.h_lbl)
         self.height_spin = QSpinBox(self)
+        self.height_spin.setLayoutDirection(Qt.LeftToRight)
+        self.height_spin.setMinimumHeight(ctrl_min_h)
         self.height_spin.setRange(1, 65536)
         self.height_spin.setValue(self.orig_h)
         self.height_spin.valueChanged.connect(self._on_height_changed)
@@ -105,10 +113,12 @@ class ResizeDialog(QDialog):
         # Presets
         self.preset_group = QGroupBox(t("dialog.resize.quick_presets", default="Quick Presets"), self)
         preset_layout = QHBoxLayout(self.preset_group)
+        preset_layout.setContentsMargins(12, 16, 12, 12)
         preset_layout.setSpacing(6)
 
         for pct in (25, 50, 75, 100, 150, 200):
             btn = QPushButton(f"{pct}%", self)
+            btn.setMinimumHeight(ctrl_min_h)
             btn.clicked.connect(lambda _, p=pct: self._apply_preset(p))
             preset_layout.addWidget(btn)
 
@@ -119,12 +129,14 @@ class ResizeDialog(QDialog):
         self.resample_lbl = QLabel(t("dialog.resize.resample", default="Resampling Quality:"), self)
         resample_layout.addWidget(self.resample_lbl)
         self.resample_combo = QComboBox(self)
+        self.resample_combo.setMinimumHeight(ctrl_min_h)
         self._populate_resample_options()
         resample_layout.addWidget(self.resample_combo)
         layout.addLayout(resample_layout)
 
         # Megapixels Info Label
         self.info_label = QLabel(self)
+        self.info_label.setWordWrap(True)
         self.info_label.setAlignment(Qt.AlignCenter)
         self._update_info()
         layout.addWidget(self.info_label)
@@ -134,11 +146,13 @@ class ResizeDialog(QDialog):
         btn_layout.setSpacing(10)
 
         self.cancel_btn = QPushButton(t("dialog.common.cancel", default="Cancel"), self)
+        self.cancel_btn.setMinimumHeight(ctrl_min_h)
         self.cancel_btn.clicked.connect(self.reject)
         btn_layout.addWidget(self.cancel_btn)
 
         self.apply_btn = QPushButton(t("dialog.common.apply", default="Apply"), self)
         self.apply_btn.setObjectName("PrimaryAction")
+        self.apply_btn.setMinimumHeight(ctrl_min_h)
         self.apply_btn.clicked.connect(self.accept)
         btn_layout.addWidget(self.apply_btn)
 

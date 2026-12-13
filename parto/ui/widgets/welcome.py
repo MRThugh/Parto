@@ -85,10 +85,12 @@ class WelcomeScreen(QWidget):
 
         self.open_btn = QPushButton(t("welcome.open_button"), self)
         self.open_btn.setObjectName("PrimaryAction")
+        self.open_btn.setMinimumHeight(max(32, self.open_btn.fontMetrics().height() + 14))
         self.open_btn.clicked.connect(self.open_requested.emit)
         btn_layout.addWidget(self.open_btn)
 
         self.new_btn = QPushButton(t("welcome.new_button"), self)
+        self.new_btn.setMinimumHeight(max(32, self.new_btn.fontMetrics().height() + 14))
         self.new_btn.clicked.connect(self.new_requested.emit)
         btn_layout.addWidget(self.new_btn)
 
@@ -101,6 +103,7 @@ class WelcomeScreen(QWidget):
 
         for fmt in ("PNG", "JPEG", "WebP", "BMP", "TIFF", "HEIC"):
             badge = QLabel(fmt, self)
+            badge.setLayoutDirection(Qt.LeftToRight)
             self._format_badges.append(badge)
             formats_layout.addWidget(badge)
 
@@ -120,13 +123,13 @@ class WelcomeScreen(QWidget):
         logo_icon = get_parto_icon("logo", primary, size=64)
         self.logo_label.setPixmap(logo_icon.pixmap(64, 64))
         self.subtitle_label.setStyleSheet(
-            f"font-size: 13px; color: {text_sec}; margin-bottom: 6px; background: transparent;"
+            f"font-size: 13px; color: {text_sec}; margin-bottom: 6px; padding: 2px 0px; background: transparent;"
         )
         self.open_btn.setIcon(get_parto_icon("open", primary_text, 18))
 
         for badge in self._format_badges:
             badge.setStyleSheet(
-                f"font-size: 10px; font-weight: 600; padding: 3px 7px; "
+                f"font-size: 10px; font-weight: 600; padding: 4px 8px; "
                 f"border-radius: 4px; background-color: {badge_bg}; color: {text_sec}; "
                 f"border: 1px solid {border_subtle};"
             )
