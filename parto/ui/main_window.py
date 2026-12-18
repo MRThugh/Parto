@@ -914,6 +914,25 @@ class MainWindow(QMainWindow):
                 self.intent_dock.shutdown()
             if hasattr(self, "async_runner") and hasattr(self.async_runner, "shutdown"):
                 self.async_runner.shutdown()
+            toast = getattr(self, "toast", None)
+            if toast is not None and _qt_is_valid(toast):
+                for attr in ("timer", "anim"):
+                    obj = getattr(toast, attr, None)
+                    if obj is not None and _qt_is_valid(obj):
+                        obj.stop()
+            for anim_attr in ("layers_animator", "adjustments_animator", "brush_animator", "intent_animator"):
+                animator = getattr(self, anim_attr, None)
+                if animator is not None and _qt_is_valid(animator):
+                    anim = getattr(animator, "anim", None)
+                    if anim is not None and _qt_is_valid(anim):
+                        anim.stop()
+            try:
+                from ..actions.context import get_context_manager
+                ctx = get_context_manager()
+                if ctx._active_window is self:
+                    ctx.set_environment(None, None)
+            except Exception:
+                pass
             event.accept()
         else:
             event.ignore()

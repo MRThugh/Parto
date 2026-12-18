@@ -179,7 +179,9 @@ try {
             "packaging/scripts/run_smoke_test.py",
             "--executable", (Join-Path $DistApp "Parto.exe"),
             "--expected-version", $AppVersion,
-            "--report-out", (Join-Path $BuildDir "smoke_report_windows.json")
+            "--timeout", "60",
+            "--report-out", (Join-Path $BuildDir "smoke_report_windows.json"),
+            "--diagnostics-dir", (Join-Path $BuildDir "smoke_logs_windows")
         )
     }
 

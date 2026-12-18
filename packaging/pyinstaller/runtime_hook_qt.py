@@ -12,6 +12,15 @@ import sys
 
 os.environ.setdefault("QT_API", "pyside6")
 
+# Suppress blocking Win32 missing-DLL / WER modal dialogs during non-interactive smoke tests.
+if sys.platform == "win32" and os.environ.get("PARTO_SMOKE_TEST", "").strip() == "1":
+    try:
+        import ctypes as _ctypes
+
+        _ctypes.windll.kernel32.SetErrorMode(0x0001 | 0x0002 | 0x8000)
+    except Exception:
+        pass
+
 
 def _is_within(path_value: str, root: str) -> bool:
     norm_path = os.path.normcase(os.path.abspath(path_value))

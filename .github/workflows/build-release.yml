@@ -187,7 +187,9 @@ jobs:
           python packaging/scripts/run_smoke_test.py `
             --executable $installedExe `
             --expected-version $env:APP_VERSION `
-            --report-out build/windows/smoke_report_installed.json
+            --timeout 60 `
+            --report-out build/windows/smoke_report_installed.json `
+            --diagnostics-dir build/windows/smoke_logs_installed
           if ($LASTEXITCODE -ne 0) { throw "Installed binary smoke test failed" }
 
           $uninstaller = Join-Path $installDir "unins000.exe"
@@ -216,12 +218,79 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Upload Windows smoke test reports
+      - name: Print Windows smoke test diagnostic summary on failure
+        if: failure()
+        run: |
+          $ErrorActionPreference = "Continue"
+          $reports = @(Get-ChildItem -Path "build/windows" -Filter "smoke_report_*.json" -ErrorAction SilentlyContinue)
+          $summaryLines = @("## Windows Smoke Test Failure Diagnostics", "")
+          if ($reports.Count -eq 0) {
+            Write-Host "No smoke_report_*.json files were found under build/windows."
+            $summaryLines += "- No ``smoke_report_*.json`` files were found under ``build/windows``."
+          } else {
+            foreach ($file in $reports) {
+              Write-Host "=== Diagnostic report: $($file.FullName) ==="
+              try {
+                $r = Get-Content -LiteralPath $file.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+                $status = if ($r.PSObject.Properties['status']) { $r.status } else { 'unknown' }
+                $stage = if ($r.PSObject.Properties['stage']) { $r.stage } else { 'unknown' }
+                $phase = if ($r.PSObject.Properties['failed_phase']) { $r.failed_phase } else { 'unknown' }
+                $timedOut = if ($r.PSObject.Properties['timed_out']) { $r.timed_out } else { $false }
+                $rc = if ($r.PSObject.Properties['returncode']) { $r.returncode } else { 'n/a' }
+                $errors = if ($r.PSObject.Properties['errors'] -and $null -ne $r.errors) { ($r.errors -join '; ') } else { '' }
+                $completed = @()
+                $qtMessages = @()
+                if ($r.PSObject.Properties['trace'] -and $null -ne $r.trace) {
+                  if ($r.trace.PSObject.Properties['completed_phases'] -and $null -ne $r.trace.completed_phases) {
+                    $completed = @($r.trace.completed_phases)
+                  }
+                  if ($r.trace.PSObject.Properties['qt_messages'] -and $null -ne $r.trace.qt_messages) {
+                    $qtMessages = @($r.trace.qt_messages)
+                  }
+                }
+                Write-Host "status=$status stage=$stage failed_phase=$phase timed_out=$timedOut returncode=$rc"
+                Write-Host "completed_phases=$($completed -join ', ')"
+                if ($errors) { Write-Host "errors=$errors" }
+                if ($qtMessages.Count -gt 0) {
+                  Write-Host "Qt messages (last 20 of $($qtMessages.Count)):"
+                  $qtMessages | Select-Object -Last 20 | ForEach-Object {
+                    Write-Host "  [$($_.level) @ $($_.phase)] $($_.message)"
+                  }
+                }
+                if ($status -ne 'ok') {
+                  Write-Host "::error::Parto Windows smoke test failed ($($file.Name)): stage=$stage phase=$phase status=$status timed_out=$timedOut returncode=$rc"
+                }
+                $summaryLines += @(
+                  "### ``$($file.Name)``",
+                  "- **Status:** ``$status`` (``timed_out=$timedOut``, ``returncode=$rc``)",
+                  "- **Stage / Failing Phase:** ``$stage`` / ``$phase``",
+                  "- **Completed Phases:** ``$($completed -join ', ')``",
+                  "- **Errors:** $errors",
+                  ""
+                )
+              } catch {
+                Write-Host "Failed to parse $($file.FullName): $_"
+                $summaryLines += "- Failed to parse ``$($file.Name)``: $_"
+              }
+            }
+          }
+          $logFiles = @(Get-ChildItem -Path "build/windows/smoke_logs_*" -File -Recurse -ErrorAction SilentlyContinue)
+          if ($logFiles.Count -gt 0) {
+            Write-Host "Collected raw smoke log files:"
+            $logFiles | ForEach-Object { Write-Host "  - $($_.FullName) ($($_.Length) bytes)" }
+          }
+          if (Test-Path Env:GITHUB_STEP_SUMMARY) {
+            $summaryLines -join "`n" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding UTF8 -Append
+          }
+
+      - name: Upload Windows smoke test reports and diagnostic logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: windows-smoke-reports
-          path: build/windows/smoke_report_*.json
+          path: |
+            build/windows/smoke_report_*.json
+            build/windows/smoke_logs_*/**
           if-no-files-found: ignore
           retention-days: 14
 

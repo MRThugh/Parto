@@ -22,6 +22,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -31,6 +32,8 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -44,6 +47,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import generate_icons
 import generate_windows_version_info
+import run_smoke_test
 import validate_package
 import validate_version
 
@@ -900,6 +904,569 @@ class TestFrozenResourceResolutionAndDocs(unittest.TestCase):
         self.assertIn("Parto-Setup-", readme)
         self.assertIn("amd64.deb", readme)
         self.assertIn("Install from Source", readme)
+
+
+def _load_main_ast_defs(*names: str, extra_ns: dict[str, object] | None = None) -> dict[str, object]:
+    """Compile selected top-level defs/classes from main.py without importing PySide6."""
+    source = (REPO_ROOT / "main.py").read_text(encoding="utf-8")
+    tree = ast.parse(source, filename="main.py")
+    wanted = set(names)
+    nodes = [
+        node
+        for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name in wanted
+    ]
+    missing = wanted - {node.name for node in nodes}
+    if missing:
+        raise AssertionError(f"Missing top-level definitions in main.py: {sorted(missing)}")
+    ns: dict[str, object] = {"os": os, "sys": sys, "__file__": str(REPO_ROOT / "main.py")}
+    if extra_ns:
+        ns.update(extra_ns)
+    exec(compile(ast.Module(body=nodes, type_ignores=[]), "main.py", "exec"), ns)
+    return ns
+
+
+def _write_posix_stub(path: Path, body: str) -> Path:
+    path.write_text(f"#!{sys.executable}\n{body}\n", encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+class TestSmokeTestReliabilityAndWindowsRuntime(unittest.TestCase):
+    def test_smoke_test_timeout_records_phase_streams_and_diagnostics(self) -> None:
+        if os.name == "nt":
+            self.skipTest("POSIX stub executable test")
+        version, _ = validate_version.read_init_version(REPO_ROOT)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            stub = _write_posix_stub(
+                tmp_path / "parto_hang",
+                (
+                    "import json, sys, time\n"
+                    "args = sys.argv[1:]\n"
+                    "if '--version' in args:\n"
+                    "    out = args[args.index('--version-output') + 1]\n"
+                    f"    open(out, 'w', encoding='utf-8').write('Parto {version}\\n')\n"
+                    "    sys.exit(0)\n"
+                    "trace = args[args.index('--smoke-test-trace') + 1]\n"
+                    "with open(trace, 'w', encoding='utf-8') as fh:\n"
+                    "    fh.write(json.dumps({'kind': 'phase', 'phase': 'bootstrap', 'status': 'start', 'elapsed_ms': 1.0}) + '\\n')\n"
+                    "    fh.write(json.dumps({'kind': 'phase', 'phase': 'bootstrap', 'status': 'done', 'elapsed_ms': 2.0}) + '\\n')\n"
+                    "    fh.write(json.dumps({'kind': 'phase', 'phase': 'main_window_init', 'status': 'start', 'elapsed_ms': 3.0}) + '\\n')\n"
+                    "    fh.write(json.dumps({'kind': 'qt', 'level': 'warning', 'phase': 'main_window_init', 'message': 'simulated qt warning'}) + '\\n')\n"
+                    "    fh.flush()\n"
+                    "sys.stdout.write('stdout marker Parto — پرتو\\n'); sys.stdout.flush()\n"
+                    "sys.stderr.write('stderr marker before hang\\n'); sys.stderr.flush()\n"
+                    "time.sleep(60)\n"
+                ),
+            )
+            report_out = tmp_path / "report.json"
+            diag_dir = tmp_path / "diag"
+            env = dict(os.environ, GITHUB_ACTIONS="true")
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPTS_DIR / "run_smoke_test.py"),
+                    "--executable",
+                    str(stub),
+                    "--expected-version",
+                    version,
+                    "--timeout",
+                    "1.5",
+                    "--report-out",
+                    str(report_out),
+                    "--diagnostics-dir",
+                    str(diag_dir),
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("::error::", proc.stderr)
+            self.assertIn("main_window_init", proc.stderr)
+            self.assertTrue(report_out.is_file())
+
+            report = json.loads(report_out.read_text(encoding="utf-8"))
+            self.assertEqual(report["status"], "timeout")
+            self.assertEqual(report["failure_kind"], "timeout")
+            self.assertEqual(report["stage"], "smoke_test")
+            self.assertEqual(report["failed_phase"], "main_window_init")
+            self.assertTrue(report["timed_out"])
+            self.assertEqual(report["timeout_seconds"], 1.5)
+            self.assertEqual(Path(report["executable"]).resolve(), stub.resolve())
+            self.assertIn("--smoke-test", report["command"])
+            self.assertEqual(report["platform"]["sys_platform"], sys.platform)
+            self.assertIn("stdout marker Parto — پرتو", report["stdout"])
+            self.assertIn("stderr marker before hang", report["stderr"])
+            self.assertEqual(report["trace"]["completed_phases"], ["bootstrap"])
+            self.assertEqual(report["trace"]["active_phase"], "main_window_init")
+            self.assertEqual(len(report["trace"]["qt_messages"]), 1)
+            self.assertTrue((diag_dir / "smoke_trace.jsonl").is_file())
+            self.assertTrue((diag_dir / "smoke_stdout.log").is_file())
+            self.assertTrue((diag_dir / "smoke_stderr.log").is_file())
+
+    def test_version_check_timeout_writes_failure_report(self) -> None:
+        if os.name == "nt":
+            self.skipTest("POSIX stub executable test")
+        version, _ = validate_version.read_init_version(REPO_ROOT)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            stub = _write_posix_stub(
+                tmp_path / "parto_ver_hang",
+                "import sys, time\nsys.stderr.write('hanging in version\\n'); sys.stderr.flush()\ntime.sleep(60)\n",
+            )
+            report_out = tmp_path / "report.json"
+            rc = run_smoke_test.main(
+                [
+                    "--executable",
+                    str(stub),
+                    "--expected-version",
+                    version,
+                    "--timeout",
+                    "1.0",
+                    "--report-out",
+                    str(report_out),
+                ]
+            )
+            self.assertEqual(rc, 1)
+            report = json.loads(report_out.read_text(encoding="utf-8"))
+            self.assertEqual(report["status"], "timeout")
+            self.assertEqual(report["stage"], "version_check")
+            self.assertEqual(report["failed_phase"], "version_check")
+            self.assertTrue(report["timed_out"])
+            self.assertIn("hanging in version", report["stderr"])
+
+    def test_timeout_during_teardown_preserves_written_app_report(self) -> None:
+        if os.name == "nt":
+            self.skipTest("POSIX stub executable test")
+        version, _ = validate_version.read_init_version(REPO_ROOT)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            stub = _write_posix_stub(
+                tmp_path / "parto_teardown_hang",
+                (
+                    "import json, sys, time\n"
+                    "args = sys.argv[1:]\n"
+                    "if '--version' in args:\n"
+                    "    open(args[args.index('--version-output') + 1], 'w', encoding='utf-8').write("
+                    f"'Parto {version}\\n')\n"
+                    "    sys.exit(0)\n"
+                    "out = args[args.index('--smoke-test-output') + 1]\n"
+                    "trace = args[args.index('--smoke-test-trace') + 1]\n"
+                    "payload = {'status': 'ok', "
+                    f"'version': '{version}', "
+                    "'main_window_initialized': True, 'svg_image_format': True, "
+                    "'resources': {'locales': ['en', 'fa']}, 'errors': []}\n"
+                    "open(out, 'w', encoding='utf-8').write(json.dumps(payload))\n"
+                    "with open(trace, 'w', encoding='utf-8') as fh:\n"
+                    "    for ev in (\n"
+                    "        {'kind': 'phase', 'phase': 'report_write', 'status': 'start'},\n"
+                    "        {'kind': 'phase', 'phase': 'report_write', 'status': 'done'},\n"
+                    "        {'kind': 'phase', 'phase': 'qt_teardown', 'status': 'start'},\n"
+                    "    ):\n"
+                    "        fh.write(json.dumps(ev) + '\\n')\n"
+                    "    fh.flush()\n"
+                    "time.sleep(60)\n"
+                ),
+            )
+            report_out = tmp_path / "report.json"
+            rc = run_smoke_test.main(
+                [
+                    "--executable",
+                    str(stub),
+                    "--expected-version",
+                    version,
+                    "--timeout",
+                    "1.5",
+                    "--report-out",
+                    str(report_out),
+                ]
+            )
+            self.assertEqual(rc, 1)
+            report = json.loads(report_out.read_text(encoding="utf-8"))
+            self.assertEqual(report["status"], "timeout")
+            self.assertEqual(report["failed_phase"], "qt_teardown")
+            self.assertIsInstance(report["app_report"], dict)
+            self.assertEqual(report["app_report"]["status"], "ok")
+
+    def test_timeout_terminates_child_and_grandchild_processes_posix(self) -> None:
+        if os.name == "nt":
+            self.skipTest("POSIX process-group test")
+        version, _ = validate_version.read_init_version(REPO_ROOT)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            child_pid_file = tmp_path / "child.pid"
+            grand_pid_file = tmp_path / "grandchild.pid"
+            grand_code = (
+                "import os, signal, time; "
+                "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                f"open({str(grand_pid_file)!r}, 'w', encoding='utf-8').write(str(os.getpid())); "
+                "time.sleep(60)"
+            )
+            stub = _write_posix_stub(
+                tmp_path / "parto_spawn_grandchild",
+                (
+                    "import os, subprocess, sys, time\n"
+                    "args = sys.argv[1:]\n"
+                    "if '--version' in args:\n"
+                    "    open(args[args.index('--version-output') + 1], 'w', encoding='utf-8').write("
+                    f"'Parto {version}\\n')\n"
+                    "    sys.exit(0)\n"
+                    f"open({str(child_pid_file)!r}, 'w', encoding='utf-8').write(str(os.getpid()))\n"
+                    f"subprocess.Popen([sys.executable, '-c', {grand_code!r}])\n"
+                    "time.sleep(60)\n"
+                ),
+            )
+            report_out = tmp_path / "report.json"
+            rc = run_smoke_test.main(
+                [
+                    "--executable",
+                    str(stub),
+                    "--expected-version",
+                    version,
+                    "--timeout",
+                    "1.5",
+                    "--report-out",
+                    str(report_out),
+                ]
+            )
+            self.assertEqual(rc, 1)
+            report = json.loads(report_out.read_text(encoding="utf-8"))
+            self.assertTrue(report["cleanup"]["terminated"])
+            self.assertTrue(child_pid_file.is_file())
+            self.assertTrue(grand_pid_file.is_file())
+
+            child_pid = int(child_pid_file.read_text(encoding="utf-8").strip())
+            grand_pid = int(grand_pid_file.read_text(encoding="utf-8").strip())
+            for pid in (child_pid, grand_pid):
+                deadline = time.monotonic() + 3.0
+                alive = True
+                while time.monotonic() < deadline:
+                    try:
+                        os.kill(pid, 0)
+                    except ProcessLookupError:
+                        alive = False
+                        break
+                    except PermissionError:
+                        break
+                    time.sleep(0.05)
+                self.assertFalse(alive, msg=f"Orphaned process {pid} survived smoke-test timeout cleanup")
+
+    def test_terminate_process_tree_windows_uses_taskkill_and_falls_back(self) -> None:
+        fake_proc = mock.MagicMock()
+        fake_proc.pid = 4242
+        fake_proc.poll.side_effect = [None, 1, 1, 1]
+        fake_proc.wait.return_value = 1
+
+        with mock.patch.object(run_smoke_test.shutil, "which", return_value=r"C:\Windows\System32\taskkill.exe"), \
+             mock.patch.object(
+                 run_smoke_test.subprocess,
+                 "run",
+                 return_value=subprocess.CompletedProcess([], 0, stdout="SUCCESS", stderr=""),
+             ) as mock_run:
+            info = run_smoke_test._terminate_process_tree(fake_proc, grace_seconds=0.1, platform_name="win32")
+
+        self.assertTrue(info["terminated"])
+        self.assertEqual(info["method"], "taskkill")
+        mock_run.assert_called_once()
+        cmd = mock_run.call_args.args[0]
+        self.assertEqual(cmd, [r"C:\Windows\System32\taskkill.exe", "/F", "/T", "/PID", "4242"])
+        self.assertNotIn("shell", mock_run.call_args.kwargs)
+
+        # Fallback to proc.kill() when taskkill is unavailable
+        fallback_proc = mock.MagicMock()
+        fallback_proc.pid = 5151
+        fallback_proc.poll.side_effect = [None, None, None, -9]
+        fallback_proc.wait.side_effect = [subprocess.TimeoutExpired("x", 0.1), -9]
+        with mock.patch.object(run_smoke_test.shutil, "which", return_value=None):
+            fb_info = run_smoke_test._terminate_process_tree(fallback_proc, grace_seconds=0.1, platform_name="win32")
+        fallback_proc.kill.assert_called_once()
+        self.assertTrue(fb_info["terminated"])
+        self.assertEqual(fb_info["method"], "proc.kill")
+
+    def test_missing_report_and_invalid_json_report_handling(self) -> None:
+        if os.name == "nt":
+            self.skipTest("POSIX stub executable test")
+        version, _ = validate_version.read_init_version(REPO_ROOT)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            crash_stub = _write_posix_stub(
+                tmp_path / "parto_crash",
+                (
+                    "import sys\n"
+                    "args = sys.argv[1:]\n"
+                    "if '--version' in args:\n"
+                    "    open(args[args.index('--version-output') + 1], 'w', encoding='utf-8').write("
+                    f"'Parto {version}\\n')\n"
+                    "    sys.exit(0)\n"
+                    "sys.stderr.write('fatal crash\\n')\n"
+                    "sys.exit(139)\n"
+                ),
+            )
+            crash_report = tmp_path / "crash_report.json"
+            rc = run_smoke_test.main(
+                ["--executable", str(crash_stub), "--expected-version", version, "--report-out", str(crash_report)]
+            )
+            self.assertEqual(rc, 1)
+            data = json.loads(crash_report.read_text(encoding="utf-8"))
+            self.assertEqual(data["failure_kind"], "missing_report")
+            self.assertEqual(data["returncode"], 139)
+
+            bad_json_stub = _write_posix_stub(
+                tmp_path / "parto_bad_json",
+                (
+                    "import sys\n"
+                    "args = sys.argv[1:]\n"
+                    "if '--version' in args:\n"
+                    "    open(args[args.index('--version-output') + 1], 'w', encoding='utf-8').write("
+                    f"'Parto {version}\\n')\n"
+                    "    sys.exit(0)\n"
+                    "open(args[args.index('--smoke-test-output') + 1], 'w', encoding='utf-8').write('{truncated')\n"
+                    "sys.exit(0)\n"
+                ),
+            )
+            bad_report = tmp_path / "bad_report.json"
+            rc2 = run_smoke_test.main(
+                ["--executable", str(bad_json_stub), "--expected-version", version, "--report-out", str(bad_report)]
+            )
+            self.assertEqual(rc2, 1)
+            data2 = json.loads(bad_report.read_text(encoding="utf-8"))
+            self.assertEqual(data2["failure_kind"], "invalid_report")
+            self.assertIsNotNone(data2["app_report_parse_error"])
+
+    def test_missing_qt_plugins_and_empty_platform_detected(self) -> None:
+        if os.name == "nt":
+            self.skipTest("POSIX stub executable test")
+        version, _ = validate_version.read_init_version(REPO_ROOT)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            stub = _write_posix_stub(
+                tmp_path / "parto_missing_plugins",
+                (
+                    "import json, sys\n"
+                    "args = sys.argv[1:]\n"
+                    "if '--version' in args:\n"
+                    "    open(args[args.index('--version-output') + 1], 'w', encoding='utf-8').write("
+                    f"'Parto {version}\\n')\n"
+                    "    sys.exit(0)\n"
+                    "payload = {\n"
+                    "    'status': 'ok',\n"
+                    f"    'version': '{version}',\n"
+                    "    'frozen': True,\n"
+                    "    'qt_platform': '',\n"
+                    "    'svg_image_format': False,\n"
+                    "    'qt_plugins_on_disk': {'missing': ['platforms/qwindows.dll']},\n"
+                    "    'main_window_initialized': True,\n"
+                    "    'resources': {'locales': ['en', 'fa']},\n"
+                    "    'errors': [],\n"
+                    "}\n"
+                    "open(args[args.index('--smoke-test-output') + 1], 'w', encoding='utf-8').write(json.dumps(payload))\n"
+                ),
+            )
+            report_out = tmp_path / "report.json"
+            rc = run_smoke_test.main(
+                ["--executable", str(stub), "--expected-version", version, "--report-out", str(report_out)]
+            )
+            self.assertEqual(rc, 1)
+            data = json.loads(report_out.read_text(encoding="utf-8"))
+            self.assertEqual(data["failure_kind"], "assertion_failed")
+            joined = "\n".join(data["errors"])
+            self.assertIn("SVG", joined)
+            self.assertIn("qt_platform", joined)
+            self.assertIn("qwindows.dll", joined)
+
+    def test_main_write_text_safe_handles_cp1252_none_and_closed_streams(self) -> None:
+        ns = _load_main_ast_defs("_write_stream_safe", "_write_stderr_safe", "_write_text_safe")
+        write_text_safe = ns["_write_text_safe"]
+        write_stderr_safe = ns["_write_stderr_safe"]
+        payload = json.dumps({"display_name": "Parto — پرتو", "status": "ok"}, ensure_ascii=False)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_file = Path(tmp) / "smoke.json"
+            raw_buf = io.BytesIO()
+            strict_cp1252 = io.TextIOWrapper(raw_buf, encoding="cp1252", errors="strict")
+            with mock.patch.object(sys, "stdout", strict_cp1252):
+                write_text_safe(payload, str(out_file))  # type: ignore[operator]
+            strict_cp1252.flush()
+            decoded_stdout = raw_buf.getvalue().decode("cp1252")
+            self.assertIn("Parto", decoded_stdout)
+            self.assertEqual(json.loads(out_file.read_text(encoding="utf-8"))["display_name"], "Parto — پرتو")
+
+            # sys.stdout = None (Windows windowed executable without redirected handle)
+            out_file_none = Path(tmp) / "smoke_none.json"
+            with mock.patch.object(sys, "stdout", None):
+                write_text_safe(payload, str(out_file_none))  # type: ignore[operator]
+            self.assertEqual(json.loads(out_file_none.read_text(encoding="utf-8"))["display_name"], "Parto — پرتو")
+
+            # Closed stream
+            closed = io.StringIO()
+            closed.close()
+            out_file_closed = Path(tmp) / "smoke_closed.json"
+            with mock.patch.object(sys, "stdout", closed):
+                write_text_safe(payload, str(out_file_closed))  # type: ignore[operator]
+            self.assertTrue(out_file_closed.is_file())
+
+            # _write_stderr_safe on strict cp1252 and None
+            err_buf = io.BytesIO()
+            err_stream = io.TextIOWrapper(err_buf, encoding="cp1252", errors="strict")
+            with mock.patch.object(sys, "stderr", err_stream):
+                write_stderr_safe("ERROR: Parto — پرتو")  # type: ignore[operator]
+            self.assertIn("ERROR: Parto", err_buf.getvalue().decode("cp1252"))
+            with mock.patch.object(sys, "stderr", None):
+                write_stderr_safe("ERROR: Parto — پرتو")  # type: ignore[operator]
+
+    def test_runner_safe_print_and_build_smoke_env_isolation(self) -> None:
+        buf = io.BytesIO()
+        strict_cp1252 = io.TextIOWrapper(buf, encoding="cp1252", errors="strict")
+        run_smoke_test._safe_print('{"display_name": "Parto — پرتو"}', stream=strict_cp1252)
+        self.assertIn("Parto", buf.getvalue().decode("cp1252"))
+        with mock.patch.object(run_smoke_test.sys, "stdout", None):
+            run_smoke_test._safe_print("ignored")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            linux_root = Path(tmp) / "linux"
+            linux_env = run_smoke_test._build_smoke_env(linux_root, base_env={}, platform_name="linux")
+            for sub in ("home", "appdata", "localappdata", "config", "data", "cache", "temp"):
+                self.assertTrue((linux_root / sub).is_dir(), msg=f"Missing created dir: {sub}")
+            self.assertEqual(linux_env["QT_QPA_PLATFORM"], "offscreen")
+            self.assertEqual(linux_env["PYTHONUTF8"], "1")
+            self.assertEqual(linux_env["PYTHONIOENCODING"], "utf-8:replace")
+            self.assertEqual(linux_env["PARTO_REDUCED_MOTION"], "1")
+
+            win_root = Path(tmp) / "win"
+            with mock.patch.object(
+                run_smoke_test.ntpath,
+                "splitdrive",
+                return_value=("C:", r"\Users\runner\AppData\Local\Temp\smoke\home"),
+            ):
+                win_env = run_smoke_test._build_smoke_env(win_root, base_env={}, platform_name="win32")
+            self.assertNotIn("QT_QPA_PLATFORM", win_env, "Windows smoke env must not force QT_QPA_PLATFORM=offscreen")
+            self.assertEqual(win_env["HOMEDRIVE"], "C:")
+            self.assertEqual(win_env["HOMEPATH"], r"\Users\runner\AppData\Local\Temp\smoke\home")
+            self.assertIn("qt.qpa.plugin.warning=true", win_env["QT_LOGGING_RULES"])
+
+    def test_runtime_hook_qt_windows_set_error_mode_only_in_smoke_test(self) -> None:
+        hook_path = REPO_ROOT / "packaging" / "pyinstaller" / "runtime_hook_qt.py"
+        hook_source = hook_path.read_text(encoding="utf-8")
+
+        fake_kernel32 = types.SimpleNamespace(SetErrorMode=mock.MagicMock())
+        fake_ctypes = types.SimpleNamespace(windll=types.SimpleNamespace(kernel32=fake_kernel32))
+
+        with mock.patch.object(sys, "platform", "win32"), \
+             mock.patch.dict(sys.modules, {"ctypes": fake_ctypes}), \
+             mock.patch.dict(os.environ, {"PARTO_SMOKE_TEST": "1"}, clear=False):
+            exec(compile(hook_source, str(hook_path), "exec"), {"__name__": "_runtime_hook_win_smoke"})
+        fake_kernel32.SetErrorMode.assert_called_once_with(0x0001 | 0x0002 | 0x8000)
+
+        fake_kernel32.SetErrorMode.reset_mock()
+        with mock.patch.object(sys, "platform", "win32"), \
+             mock.patch.dict(sys.modules, {"ctypes": fake_ctypes}), \
+             mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PARTO_SMOKE_TEST", None)
+            exec(compile(hook_source, str(hook_path), "exec"), {"__name__": "_runtime_hook_win_normal"})
+        fake_kernel32.SetErrorMode.assert_not_called()
+
+    def test_main_smoke_tracer_and_parse_trace_roundtrip(self) -> None:
+        ns = _load_main_ast_defs("_SmokeTracer")
+        tracer_cls = ns["_SmokeTracer"]
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            trace_file = tmp_path / "trace.jsonl"
+            tracer = tracer_cls(str(trace_file))  # type: ignore[operator]
+            tracer.start("bootstrap")
+            tracer.done("bootstrap")
+            tracer.start("qapplication_init")
+            tracer.qt_message("warning", "plugin path adjusted")
+            tracer.error("qapplication_init", "boom")
+            tracer.close()
+
+            with open(trace_file, "a", encoding="utf-8") as fh:
+                fh.write("Fatal Python error: Segmentation fault\n")
+
+            parsed = run_smoke_test._parse_trace_file(trace_file)
+            self.assertTrue(parsed["exists"])
+            self.assertEqual(parsed["completed_phases"], ["bootstrap"])
+            self.assertEqual(parsed["error_phase"], "qapplication_init")
+            self.assertEqual(parsed["error_message"], "boom")
+            self.assertEqual(len(parsed["qt_messages"]), 1)
+            self.assertIn("Fatal Python error: Segmentation fault", parsed["unparsed_lines"])
+
+            # Unwritable trace path (parent is an existing regular file) must not raise
+            blocker = tmp_path / "blocker"
+            blocker.write_text("x", encoding="utf-8")
+            bad_tracer = tracer_cls(str(blocker / "trace.jsonl"))  # type: ignore[operator]
+            bad_tracer.start("bootstrap")
+            bad_tracer.done("bootstrap")
+            bad_tracer.close()
+
+    def test_main_frozen_smoke_test_contract_and_py310_ast(self) -> None:
+        for rel in (
+            "main.py",
+            "parto/ui/main_window.py",
+            "packaging/scripts/run_smoke_test.py",
+            "packaging/pyinstaller/runtime_hook_qt.py",
+        ):
+            src = (REPO_ROOT / rel).read_text(encoding="utf-8")
+            ast.parse(src, filename=rel, feature_version=(3, 10))
+            ast.parse(src, filename=rel, feature_version=(3, 11))
+
+        ns = _load_main_ast_defs("_parse_cli_flags")
+        parse = ns["_parse_cli_flags"]
+        with mock.patch.dict(os.environ, {}, clear=False):
+            for key in ("PARTO_SMOKE_TEST", "PARTO_SMOKE_TEST_OUTPUT", "PARTO_SMOKE_TEST_TRACE"):
+                os.environ.pop(key, None)
+            flags_sep, rem_sep = parse(["parto", "--smoke-test-trace", "t.jsonl", "--platform", "windows"])  # type: ignore[operator]
+            flags_eq, rem_eq = parse(["parto", "--smoke-test-trace=t2.jsonl"])  # type: ignore[operator]
+        self.assertEqual(flags_sep["smoke_test_trace"], "t.jsonl")
+        self.assertEqual(rem_sep, ["parto", "--platform", "windows"])
+        self.assertEqual(flags_eq["smoke_test_trace"], "t2.jsonl")
+        self.assertEqual(rem_eq, ["parto"])
+
+        main_src = (REPO_ROOT / "main.py").read_text(encoding="utf-8")
+        for token in (
+            "MainWindow()",
+            "def _write_stderr_safe(",
+            "_pump_events_bounded",
+            "qInstallMessageHandler",
+            "clear_icon_cache()",
+            "SetErrorMode",
+            "_set_abort_behavior",
+            "QStandardPaths.setTestModeEnabled(True)",
+            "except BaseException",
+            "if sys.platform.startswith(\"linux\"):",
+        ):
+            self.assertIn(token, main_src, msg=f"main.py missing expected smoke-test contract token: {token}")
+
+        # Report must be written before MainWindow is closed and Qt resources are torn down
+        idx_report = main_src.index('tracer.start("report_write")')
+        idx_close = main_src.index('tracer.start("window_close")')
+        idx_teardown = main_src.index('tracer.start("qt_teardown")')
+        self.assertLess(idx_report, idx_close)
+        self.assertLess(idx_close, idx_teardown)
+
+        # MainWindow.closeEvent cleans up toast, dock animators, and ActionContextManager
+        mw_src = (REPO_ROOT / "parto" / "ui" / "main_window.py").read_text(encoding="utf-8")
+        self.assertIn("layers_animator", mw_src)
+        self.assertIn("ctx.set_environment(None, None)", mw_src)
+
+    def test_windows_ci_and_build_script_diagnostics_and_ubuntu_unchanged(self) -> None:
+        ps1 = (REPO_ROOT / "packaging" / "windows" / "build.ps1").read_text(encoding="utf-8")
+        self.assertIn('"--timeout", "60"', ps1)
+        self.assertIn('"--diagnostics-dir"', ps1)
+        self.assertIn("smoke_logs_windows", ps1)
+
+        wf = (REPO_ROOT / ".github" / "workflows" / "build-release.yml").read_text(encoding="utf-8")
+        self.assertIn("--diagnostics-dir build/windows/smoke_logs_installed", wf)
+        self.assertIn("build/windows/smoke_logs_*/**", wf)
+        self.assertIn("if: failure()", wf)
+        self.assertIn("GITHUB_STEP_SUMMARY", wf)
+        self.assertIn("if: always()", wf)
+        self.assertIn("bash packaging/linux/build_deb.sh", wf)
+        self.assertIn("needs: [verify-and-test, build-windows, build-ubuntu]", wf)
 
 
 if __name__ == "__main__":
