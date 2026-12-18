@@ -175,7 +175,7 @@ def test_ai_settings_dual_tab_image_gen_isolation(qapp, tmp_path):
     creds.set_image_api_key("sk-img-99998888", "openai_images")
 
     dlg = AISettingsDialog(
-        preferences=AIPreferences(),
+        preferences=AIPreferences(provider_type="openai"),
         credential_store=creds,
         image_preferences=ImageGenPreferences(enabled=True, provider_type="openai_images"),
     )
@@ -183,6 +183,46 @@ def test_ai_settings_dual_tab_image_gen_isolation(qapp, tmp_path):
         assert dlg.tabs.count() == 2
         assert "sk-i...2222" in dlg.edit_api_key.placeholderText()
         assert "sk-i...8888" in dlg.edit_img_api_key.placeholderText()
+        assert dlg.edit_api_key.text() == ""
+        assert dlg.edit_img_api_key.text() == ""
+        assert "sk-intent-11112222" not in dlg.edit_api_key.placeholderText()
+        assert "sk-img-99998888" not in dlg.edit_img_api_key.placeholderText()
+        assert dlg.edit_api_key.echoMode() == dlg.edit_api_key.EchoMode.Password
+        assert dlg.edit_img_api_key.echoMode() == dlg.edit_img_api_key.EchoMode.Password
+
+        # Switching Intent provider away from "openai" (e.g. default "openai_compatible")
+        # must not leak the OpenAI key preview or affect the Image Generation tab.
+        compat_idx = dlg.combo_provider.findData("openai_compatible")
+        assert compat_idx >= 0
+        dlg.combo_provider.setCurrentIndex(compat_idx)
+        assert "2222" not in dlg.edit_api_key.placeholderText()
+        assert "8888" not in dlg.edit_api_key.placeholderText()
+        assert "sk-i...8888" in dlg.edit_img_api_key.placeholderText()
+
+        # Switching Image Generation provider away from "openai_images" must not leak either key.
+        gemini_idx = dlg.combo_img_provider.findData("gemini_imagen")
+        assert gemini_idx >= 0
+        dlg.combo_img_provider.setCurrentIndex(gemini_idx)
+        assert "8888" not in dlg.edit_img_api_key.placeholderText()
+        assert "2222" not in dlg.edit_img_api_key.placeholderText()
+
+        # Returning to the saved providers restores each isolated masked preview.
+        dlg.combo_provider.setCurrentIndex(dlg.combo_provider.findData("openai"))
+        dlg.combo_img_provider.setCurrentIndex(dlg.combo_img_provider.findData("openai_images"))
+        assert "sk-i...2222" in dlg.edit_api_key.placeholderText()
+        assert "sk-i...8888" in dlg.edit_img_api_key.placeholderText()
+
+        # Verify stored credentials remain intact and isolated across accounts.
+        assert creds.get_api_key_for_provider("openai") == "sk-intent-11112222"
+        assert creds.get_api_key_for_provider("openai_compatible") is None
+        assert creds.get_image_api_key("openai_images") == "sk-img-99998888"
+        assert creds.get_image_api_key("gemini_imagen") is None
+
+        ai_prefs, new_ai_key, ai_cleared = dlg.get_result()
+        assert ai_prefs.provider_type == "openai"
+        assert new_ai_key is None
+        assert ai_cleared is False
+
         img_prefs, new_key, cleared = dlg.get_image_gen_result()
         assert img_prefs.enabled is True
         assert img_prefs.provider_type == "openai_images"

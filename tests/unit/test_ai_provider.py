@@ -38,8 +38,8 @@ def _mock_urlopen_json(payload_dict):
         def __init__(self, b):
             self._buf = io.BytesIO(b)
 
-        def read(self):
-            return self._buf.read()
+        def read(self, amt=None):
+            return self._buf.read(amt)
 
         def __enter__(self):
             return self
@@ -233,8 +233,11 @@ def test_provider_errors_missing_model_unknown_model_rate_limit_and_html_respons
 
     # HTML / invalid response format
     class _HtmlResp:
-        def read(self):
-            return b"<html><body>502 Bad Gateway</body></html>"
+        def __init__(self, body: bytes = b"<html><body>502 Bad Gateway</body></html>"):
+            self._buf = io.BytesIO(body)
+
+        def read(self, amt=None):
+            return self._buf.read(amt)
 
         def __enter__(self):
             return self
@@ -246,6 +249,16 @@ def test_provider_errors_missing_model_unknown_model_rate_limit_and_html_respons
         ok_h, msg_h, _ = prov.test_connection()
     assert ok_h is False
     assert "invalid response format" in msg_h.lower()
+
+    # Oversized response is rejected via bounded read()
+    from parto.intent.providers.openai_compatible import _MAX_RESPONSE_BYTES
+    with patch(
+        "parto.intent.providers.openai_compatible.urlopen",
+        return_value=_HtmlResp(b"{" + b"a" * (_MAX_RESPONSE_BYTES + 16)),
+    ):
+        ok_big, msg_big, _ = prov.test_connection()
+    assert ok_big is False
+    assert "invalid response format" in msg_big.lower()
 
     # Valid connection probe succeeds
     ok_payload = {"choices": [{"message": {"content": "pong"}}]}
