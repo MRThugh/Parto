@@ -17,6 +17,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
+from ... import __version__ as PARTO_VERSION
 from ..models import LanguageCode, NormalizedInput, RecognizedIntent
 from ..registry import CapabilityRegistry
 from ..security import CredentialStore, mask_secret, redact_secrets
@@ -274,7 +275,7 @@ class OpenAICompatibleProvider(IntentProvider):
         headers = {
             "Content-Type": "application/json",
             "Accept": "application/json",
-            "User-Agent": "Parto-Image-Editor/0.3.1",
+            "User-Agent": f"Parto-Image-Editor/{PARTO_VERSION}",
         }
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"

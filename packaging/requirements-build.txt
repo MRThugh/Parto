@@ -1,0 +1,4 @@
+# Build-only dependencies for packaging Parto into standalone desktop installers.
+# Runtime dependencies are declared separately in ../requirements.txt.
+pyinstaller>=6.6.0,<7.0.0
+pyinstaller-hooks-contrib>=2024.0

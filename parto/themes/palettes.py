@@ -6,6 +6,7 @@ Author: Ali Kamrani (MRThugh)
 
 from typing import Dict, Any, Optional
 import os
+import sys
 import tempfile
 
 _ASSET_CACHE_DIR: Optional[str] = None
@@ -23,32 +24,57 @@ def _ensure_svg_file(path: str, svg_content: str) -> bool:
         return False
 
 
+def _get_fallback_asset_dir() -> str:
+    """Return a writable per-user temporary directory for fallback SVG theme assets."""
+    if hasattr(os, "getuid"):
+        folder_name = f"parto_assets_{os.getuid()}"
+    else:
+        folder_name = "parto_assets"
+    return os.path.join(tempfile.gettempdir(), folder_name)
+
+
 def _get_asset_cache_dir() -> str:
     global _ASSET_CACHE_DIR
     if _ASSET_CACHE_DIR is None:
-        base = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "resources", "assets"))
-        if os.path.isdir(base):
-            _ASSET_CACHE_DIR = base
-        else:
+        candidates = []
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            candidates.append(os.path.join(meipass, "parto", "resources", "assets"))
+            candidates.append(os.path.join(meipass, "resources", "assets"))
+        if getattr(sys, "frozen", False):
+            exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+            candidates.append(os.path.join(exe_dir, "parto", "resources", "assets"))
+        source_base = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "resources", "assets"))
+        candidates.append(source_base)
+
+        for candidate in candidates:
+            if os.path.isdir(candidate):
+                _ASSET_CACHE_DIR = os.path.abspath(candidate)
+                return _ASSET_CACHE_DIR
+
+        if not getattr(sys, "frozen", False):
             try:
-                os.makedirs(base, exist_ok=True)
-                _ASSET_CACHE_DIR = base
+                os.makedirs(source_base, exist_ok=True)
+                _ASSET_CACHE_DIR = source_base
+                return _ASSET_CACHE_DIR
             except OSError:
-                _ASSET_CACHE_DIR = os.path.join(tempfile.gettempdir(), "parto_assets")
-                os.makedirs(_ASSET_CACHE_DIR, exist_ok=True)
+                pass
+
+        _ASSET_CACHE_DIR = _get_fallback_asset_dir()
+        os.makedirs(_ASSET_CACHE_DIR, exist_ok=True)
     return _ASSET_CACHE_DIR
 
 
 def _resolve_svg_specs(specs: Dict[str, tuple[str, str]]) -> Dict[str, str]:
     cache_dir = _get_asset_cache_dir()
     result: Dict[str, str] = {}
-    fallback_dir = os.path.join(tempfile.gettempdir(), "parto_assets")
+    fallback_dir = _get_fallback_asset_dir()
     for key, (filename, svg) in specs.items():
         candidate = os.path.join(cache_dir, filename)
         if not _ensure_svg_file(candidate, svg):
             candidate = os.path.join(fallback_dir, filename)
             _ensure_svg_file(candidate, svg)
-        result[key] = candidate.replace(os.sep, "/")
+        result[key] = candidate.replace("\\", "/")
     return result
 
 
@@ -531,12 +557,12 @@ def get_theme_stylesheet(theme_key: str = "dark") -> str:
         border-color: transparent;
     }}
     QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{
-        image: url({arrows["up"]});
+        image: url("{arrows["up"]}");
         width: 8px;
         height: 5px;
     }}
     QSpinBox::up-arrow:disabled, QDoubleSpinBox::up-arrow:disabled {{
-        image: url({arrows["up_disabled"]});
+        image: url("{arrows["up_disabled"]}");
         width: 8px;
         height: 5px;
     }}
@@ -562,12 +588,12 @@ def get_theme_stylesheet(theme_key: str = "dark") -> str:
         border-color: transparent;
     }}
     QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{
-        image: url({arrows["down"]});
+        image: url("{arrows["down"]}");
         width: 8px;
         height: 5px;
     }}
     QSpinBox::down-arrow:disabled, QDoubleSpinBox::down-arrow:disabled {{
-        image: url({arrows["down_disabled"]});
+        image: url("{arrows["down_disabled"]}");
         width: 8px;
         height: 5px;
     }}
@@ -597,8 +623,8 @@ def get_theme_stylesheet(theme_key: str = "dark") -> str:
     /* === DOCK WIDGETS & TABBED PANELS === */
     QDockWidget {{
         color: {p["text"]};
-        titlebar-close-icon: url({dock_icons["dock_close"]});
-        titlebar-normal-icon: url({dock_icons["dock_float"]});
+        titlebar-close-icon: url("{dock_icons["dock_close"]}");
+        titlebar-normal-icon: url("{dock_icons["dock_float"]}");
     }}
     QDockWidget::title {{
         background-color: {p["surface"]};

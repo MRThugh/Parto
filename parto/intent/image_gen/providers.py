@@ -24,6 +24,7 @@ from urllib.request import Request, urlopen
 import uuid
 import zlib
 
+from ... import __version__ as PARTO_VERSION
 from ..security import CredentialStore, ImageGenPreferences, mask_secret, redact_secrets
 from .base import ImageGenerationProvider
 from .models import (
@@ -497,7 +498,7 @@ class _BaseHttpImageProvider(ImageGenerationProvider):
 
         api_key = self._resolve_api_key()
         probe_url = f"{self.endpoint_url}/models"
-        headers: Dict[str, str] = {"Accept": "application/json", "User-Agent": "Parto-Image-Editor/0.3.1"}
+        headers: Dict[str, str] = {"Accept": "application/json", "User-Agent": f"Parto-Image-Editor/{PARTO_VERSION}"}
         if self.provider_id == "gemini_imagen":
             probe_url = f"{self.endpoint_url}/models?key={api_key or ''}"
         elif self.provider_id == "local_sd_webui":
@@ -555,7 +556,7 @@ class _BaseHttpImageProvider(ImageGenerationProvider):
         parsed = urlparse(image_url)
         if parsed.scheme not in ("http", "https") or not parsed.netloc:
             raise ValueError("Rejected unsafe image download URL.")
-        req = Request(image_url, method="GET", headers={"User-Agent": "Parto-Image-Editor/0.3.1"})
+        req = Request(image_url, method="GET", headers={"User-Agent": f"Parto-Image-Editor/{PARTO_VERSION}"})
         with urlopen(req, timeout=self.timeout_seconds) as resp:
             ctype = ""
             if hasattr(resp, "headers") and resp.headers is not None:
@@ -744,7 +745,7 @@ class OpenAIImagesProvider(_BaseHttpImageProvider):
         req_headers = {
             "Content-Type": f"multipart/form-data; boundary={boundary}",
             "Accept": "application/json",
-            "User-Agent": "Parto-Image-Editor/0.3.1",
+            "User-Agent": f"Parto-Image-Editor/{PARTO_VERSION}",
         }
         if api_key:
             req_headers["Authorization"] = f"Bearer {api_key}"

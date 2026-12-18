@@ -1,0 +1,21 @@
+Package: parto
+Version: @VERSION@
+Section: graphics
+Priority: optional
+Architecture: amd64
+Maintainer: Ali Kamrani <kamrani.exe@gmail.com>
+Homepage: https://github.com/MRThugh/Parto
+Installed-Size: @INSTALLED_SIZE@
+Depends: libc6 (>= 2.35), libstdc++6 (>= 11), libgcc-s1 (>= 3.0), libglib2.0-0 (>= 2.56) | libglib2.0-0t64, libdbus-1-3, libfontconfig1, libfreetype6, libgl1, libegl1, libopengl0, libx11-6, libx11-xcb1, libxcb1, libxcb-cursor0, libxcb-glx0, libxcb-icccm4, libxcb-image0, libxcb-keysyms1, libxcb-randr0, libxcb-render0, libxcb-render-util0, libxcb-shape0, libxcb-shm0, libxcb-sync1, libxcb-util1, libxcb-xfixes0, libxcb-xinerama0, libxcb-xkb1, libxkbcommon0, libxkbcommon-x11-0, zlib1g
+Recommends: ca-certificates, fonts-dejavu-core, fonts-vazirmatn | fonts-noto-core, xdg-utils
+Description: Fast, modern, and lightweight desktop image editor
+ Parto (پرتو) is a fast, modern, and lightweight raster image editor built
+ with Python, PySide6 (Qt 6), Pillow, NumPy, and pillow-heif.
+ .
+ Features include a non-destructive multi-layer canvas, interactive Brush
+ Studio, offset-aware transforms, live color adjustments, PNG/JPEG/WebP/BMP/
+ TIFF/HEIC support, five curated themes, bilingual English and Persian
+ (LTR/RTL) localization, and an offline-first command assistant.
+ .
+ This package bundles its own Python runtime and application libraries under
+ /opt/parto and does not require a system Python installation.

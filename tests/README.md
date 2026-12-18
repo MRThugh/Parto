@@ -55,6 +55,8 @@ tests/
 │   ├── test_dialogs.py                   # About, Resize, Image Info & Shortcuts dialogs
 │   ├── test_main_window.py               # MainWindow shell, canvas & zoom
 │   └── test_shortcuts.py                 # Conflict detection & resolution policies
+├── packaging/                            # Stdlib-only packaging & release infrastructure tests
+│   └── test_packaging_infrastructure.py  # Version validation, spec, Inno Setup, DEB, workflow & docs
 └── legacy/                               # Preserved historical test files for exact provenance
     ├── test_parto.py
     ├── test_parto_hardening.py
@@ -101,7 +103,7 @@ To maintain strict truth-in-documentation, tests are classified into four clear 
 When running in headless container environments or CI runners without an active X11 display server, ensure the following native packages are installed:
 ```bash
 sudo apt-get update && sudo apt-get install -y \
-    libegl1 libgl1 libxkbcommon-x11-0 libfontconfig1 libdbus-1-3 \
+    libegl1 libgl1 libopengl0 libxkbcommon-x11-0 libfontconfig1 libdbus-1-3 \
     libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
     libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xfixes0 libxcb-xinerama0
 ```
@@ -169,15 +171,17 @@ __version__ = "0.3.1"
 ### Release Line Distinction:
 - **Declared Version (`0.3.1`)**: Set in `parto/__init__.py`, `pyproject.toml`, and `package.json`. Represents the latest stable packaged release.
 - **Active Release Line (`v0.4.0`)**: Represents the ongoing development milestone (containing Localization Core and Architecture 2.0 finalization) tracked under `## [Unreleased]` in `CHANGELOG.md`.
-- `tests/unit/test_version_consistency.py` explicitly enforces that `0.4.0` is not prematurely set as `parto.__version__` before the milestone is formally released.
+- `tests/unit/test_version_consistency.py` enforces strict Semantic Versioning (`MAJOR.MINOR.PATCH`, no leading zeros) and repository-wide metadata consistency without hardcoding a release line, so `0.4.0`, `1.0.0`, and all future versions are accepted automatically.
+- `packaging/scripts/validate_version.py` provides the shared CLI validator used by local packaging scripts and `.github/workflows/build-release.yml` (including optional `--tag vX.Y.Z` and `--strict-docs` checks).
 
 ### Version Update Procedure (Upon Formal Milestone Release):
-1. Update `__version__ = "0.4.0"` in `parto/__init__.py`.
-2. Update `version = "0.4.0"` in `pyproject.toml` and `package.json`.
-3. Promote `## [Unreleased]` to `## [0.4.0] - YYYY-MM-DD` in `CHANGELOG.md`.
-4. Update `tests/unit/test_version_consistency.py` assertions for the new release line.
-5. Update version badge in `README.md`.
-6. Run the consistency suite:
+1. Update `__version__ = "X.Y.Z"` and the docstring `Version: X.Y.Z` header in `parto/__init__.py`.
+2. Update `version = "X.Y.Z"` in `pyproject.toml` and `package.json`.
+3. Promote `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` in `CHANGELOG.md`.
+4. Update version badges in `index.html` and `README.md` (no manual edits to `tests/unit/test_version_consistency.py` or reusable packaging scripts are required).
+5. Run the validation, packaging, and consistency checks:
    ```bash
+   python3 packaging/scripts/validate_version.py --tag vX.Y.Z --strict-docs
+   python3 -m unittest discover -s tests/packaging -v
    QT_QPA_PLATFORM=offscreen python3 -m pytest tests/unit/test_version_consistency.py
    ```

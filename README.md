@@ -193,12 +193,25 @@ Parto/
 
 ## Installation
 
-### Prerequisites
+### Prebuilt Installers (Recommended — No Python Required)
 
-- Python 3.10 or newer
-- Virtual environment (recommended)
+Download the latest release for your operating system from the [GitHub Releases](https://github.com/MRThugh/Parto/releases) page:
 
-### Steps
+- **Windows 10 / 11 (x64):**
+  Download and run `Parto-Setup-{VERSION}-Windows-x64.exe`. Choose your install folder (system-wide or per-user), optional Desktop shortcut, and launch Parto from the Start Menu.
+- **Ubuntu 22.04 LTS+ (x64 / amd64):**
+  Download `parto_{VERSION}_amd64.deb` and install it with `apt` (so required Qt/XCB system libraries are resolved automatically):
+  ```bash
+  sudo apt update
+  sudo apt install ./parto_{VERSION}_amd64.deb
+  ```
+  Launch Parto from your application menu or by running `parto` in a terminal. Uninstall cleanly at any time with `sudo apt remove parto` (your user data in `~/.parto` is preserved).
+
+Verify downloads against the attached `SHA256SUMS.txt` file when desired.
+
+### Install from Source (Developers)
+
+**Prerequisites:** Python 3.10 or newer (virtual environment recommended).
 
 1. **Clone the repository:**
    ```bash
@@ -221,6 +234,8 @@ Parto/
    ```bash
    python main.py
    ```
+
+To build installers locally or cut an official release, see [`PACKAGING.md`](PACKAGING.md).
 
 ---
 

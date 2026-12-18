@@ -5,5 +5,16 @@ __pycache__/
 .coverage
 htmlcov/
 venv/
+.venv/
 .env
 *.log
+*.egg-info/
+build/
+dist/
+*.deb
+*.exe
+*.sha256
+SHA256SUMS.txt
+packaging/windows/version_info.txt
+reports/pytest-report-*.xml
+reports/release-pytest.xml

@@ -127,7 +127,7 @@ class LocalizationManager(_BaseEmitter):
         bundled_locales_dir = os.path.join(parto_root, "resources", "locales")
         self.add_catalog_directory(bundled_locales_dir)
 
-        # Support PyInstaller frozen bundles
+        # Support PyInstaller frozen bundles (one-file, v6+ _internal, and adjacent one-folder)
         if hasattr(sys, "_MEIPASS"):
             meipass_locales = os.path.join(sys._MEIPASS, "parto", "resources", "locales")
             if os.path.isdir(meipass_locales):
@@ -135,6 +135,12 @@ class LocalizationManager(_BaseEmitter):
             meipass_locales2 = os.path.join(sys._MEIPASS, "resources", "locales")
             if os.path.isdir(meipass_locales2):
                 self.add_catalog_directory(meipass_locales2)
+        if getattr(sys, "frozen", False):
+            exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+            for rel in (("parto", "resources", "locales"), ("resources", "locales")):
+                exe_locales = os.path.join(exe_dir, *rel)
+                if os.path.isdir(exe_locales):
+                    self.add_catalog_directory(exe_locales)
 
     def add_catalog_directory(self, directory: str) -> None:
         """Register an additional directory for automatic catalog discovery."""

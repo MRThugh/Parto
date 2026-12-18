@@ -1,0 +1,422 @@
+name: Parto Build & Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      skip_changelog_check:
+        description: "Skip CHANGELOG.md release header check (manual test builds only)"
+        required: false
+        type: boolean
+        default: false
+
+# Minimum default permissions; only publish-release requests contents: write.
+permissions:
+  contents: read
+
+concurrency:
+  group: parto-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
+
+jobs:
+  verify-and-test:
+    name: Verify Version & Test Suite
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      windows_version: ${{ steps.version.outputs.windows_version }}
+      tag: ${{ steps.version.outputs.tag }}
+      windows_artifact: ${{ steps.version.outputs.windows_artifact }}
+      linux_artifact: ${{ steps.version.outputs.linux_artifact }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          architecture: "x64"
+          cache: "pip"
+          cache-dependency-path: |
+            requirements.txt
+            packaging/requirements-build.txt
+
+      - name: Validate version consistency and release tag
+        id: version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          SKIP_CHANGELOG: ${{ inputs.skip_changelog_check }}
+        run: |
+          set -euo pipefail
+          ARGS=(packaging/scripts/validate_version.py --github-output "${GITHUB_OUTPUT}")
+          if [[ "${EVENT_NAME}" == "push" ]]; then
+            ARGS+=(--tag "${REF_NAME}")
+          elif [[ "${SKIP_CHANGELOG}" == "true" ]]; then
+            ARGS+=(--skip-changelog)
+          fi
+          python3 "${ARGS[@]}"
+
+      - name: Install system dependencies for Qt offscreen & validation
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libegl1 \
+            libgl1 \
+            libopengl0 \
+            libxkbcommon-x11-0 \
+            libfontconfig1 \
+            libdbus-1-3 \
+            libxcb-cursor0 \
+            libxcb-xinerama0 \
+            libxcb-icccm4 \
+            libxcb-image0 \
+            libxcb-keysyms1 \
+            libxcb-randr0 \
+            libxcb-render-util0 \
+            libxcb-shape0 \
+            desktop-file-utils \
+            file
+
+      - name: Install Python runtime and test dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pytest
+
+      - name: Run syntax and shell script checks
+        run: |
+          python3 -m compileall -q main.py parto packaging tests
+          bash -n packaging/linux/build_deb.sh
+          sh -n packaging/linux/parto.sh packaging/linux/postinst packaging/linux/postrm
+          desktop-file-validate packaging/linux/parto.desktop
+
+      - name: Run automated test suite (including packaging tests)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          mkdir -p reports
+          pytest -v --junitxml=reports/release-pytest.xml
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-test-results
+          path: reports/release-pytest.xml
+          retention-days: 14
+
+  build-windows:
+    name: Build Windows x64 Installer
+    needs: verify-and-test
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11 (x64)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          architecture: "x64"
+          cache: "pip"
+          cache-dependency-path: |
+            requirements.txt
+            packaging/requirements-build.txt
+
+      - name: Install Python runtime and build dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install -r packaging/requirements-build.txt
+
+      - name: Ensure Inno Setup 6 is installed
+        run: |
+          $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+          if (-not $iscc -and -not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe") -and -not (Test-Path "C:\Program Files\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --no-progress -y
+          }
+
+      - name: Build, validate, and smoke-test Windows installer
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          SKIP_CHANGELOG: ${{ inputs.skip_changelog_check }}
+        run: |
+          $buildParams = @{
+            OutputDir = "dist/release"
+            Clean     = $true
+          }
+          if ($env:EVENT_NAME -eq "push") {
+            $buildParams["ExpectedTag"] = $env:REF_NAME
+          } elseif ($env:SKIP_CHANGELOG -eq "true") {
+            $buildParams["SkipChangelogCheck"] = $true
+          }
+          & packaging/windows/build.ps1 @buildParams
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify silent install, installed binary smoke test, and clean uninstall
+        env:
+          APP_VERSION: ${{ needs.verify-and-test.outputs.version }}
+          WINDOWS_ARTIFACT: ${{ needs.verify-and-test.outputs.windows_artifact }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installer = Join-Path (Get-Location) "dist\release\$env:WINDOWS_ARTIFACT"
+          $installDir = "C:\Program Files\Parto"
+          $userDir = Join-Path $env:USERPROFILE ".parto"
+          $sentinel = Join-Path $userDir "ci_keep_me.txt"
+          New-Item -ItemType Directory -Force -Path $userDir | Out-Null
+          Set-Content -LiteralPath $sentinel -Value "preserve-user-data"
+
+          $proc = Start-Process -FilePath $installer `
+            -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/ALLUSERS" `
+            -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "Silent install failed with exit code $($proc.ExitCode)" }
+
+          $installedExe = Join-Path $installDir "Parto.exe"
+          if (-not (Test-Path -LiteralPath $installedExe)) { throw "Installed Parto.exe not found at $installedExe" }
+
+          python packaging/scripts/run_smoke_test.py `
+            --executable $installedExe `
+            --expected-version $env:APP_VERSION `
+            --report-out build/windows/smoke_report_installed.json
+          if ($LASTEXITCODE -ne 0) { throw "Installed binary smoke test failed" }
+
+          $uninstaller = Join-Path $installDir "unins000.exe"
+          if (-not (Test-Path -LiteralPath $uninstaller)) { throw "Uninstaller not found at $uninstaller" }
+          $uproc = Start-Process -FilePath $uninstaller `
+            -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" `
+            -Wait -PassThru
+          if ($uproc.ExitCode -ne 0) { throw "Silent uninstall failed with exit code $($uproc.ExitCode)" }
+
+          # Inno Setup spawns a temporary copy to finish removing the install folder
+          for ($i = 0; $i -lt 20; $i++) {
+            if (-not (Test-Path -LiteralPath $installedExe)) { break }
+            Start-Sleep -Seconds 1
+          }
+          if (Test-Path -LiteralPath $installedExe) { throw "Parto.exe still exists after uninstall" }
+          if (-not (Test-Path -LiteralPath $sentinel)) { throw "Uninstaller unexpectedly removed user data!" }
+          Remove-Item -LiteralPath $sentinel -Force
+
+      - name: Upload Windows installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: |
+            dist/release/${{ needs.verify-and-test.outputs.windows_artifact }}
+            dist/release/${{ needs.verify-and-test.outputs.windows_artifact }}.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload Windows smoke test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-smoke-reports
+          path: build/windows/smoke_report_*.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  build-ubuntu:
+    name: Build Ubuntu x64 DEB Package
+    needs: verify-and-test
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11 (x64)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          architecture: "x64"
+          cache: "pip"
+          cache-dependency-path: |
+            requirements.txt
+            packaging/requirements-build.txt
+
+      - name: Install Ubuntu packaging and Qt system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            binutils \
+            desktop-file-utils \
+            dpkg-dev \
+            file \
+            libdbus-1-3 \
+            libegl1 \
+            libfontconfig1 \
+            libfreetype6 \
+            libgl1 \
+            libopengl0 \
+            libx11-6 \
+            libx11-xcb1 \
+            libxcb-cursor0 \
+            libxcb-glx0 \
+            libxcb-icccm4 \
+            libxcb-image0 \
+            libxcb-keysyms1 \
+            libxcb-randr0 \
+            libxcb-render-util0 \
+            libxcb-render0 \
+            libxcb-shape0 \
+            libxcb-shm0 \
+            libxcb-sync1 \
+            libxcb-util1 \
+            libxcb-xfixes0 \
+            libxcb-xinerama0 \
+            libxcb-xkb1 \
+            libxkbcommon-x11-0 \
+            libxkbcommon0
+
+      - name: Install Python runtime and build dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install -r packaging/requirements-build.txt
+
+      - name: Build, validate, and smoke-test Debian package
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          SKIP_CHANGELOG: ${{ inputs.skip_changelog_check }}
+        run: |
+          set -euo pipefail
+          ARGS=(--output-dir dist/release --clean)
+          if [[ "${EVENT_NAME}" == "push" ]]; then
+            ARGS+=(--tag "${REF_NAME}")
+          elif [[ "${SKIP_CHANGELOG}" == "true" ]]; then
+            ARGS+=(--skip-changelog)
+          fi
+          bash packaging/linux/build_deb.sh "${ARGS[@]}"
+
+      - name: Verify DEB install, desktop metadata, installed smoke test, and clean removal
+        env:
+          APP_VERSION: ${{ needs.verify-and-test.outputs.version }}
+          LINUX_ARTIFACT: ${{ needs.verify-and-test.outputs.linux_artifact }}
+        run: |
+          set -euo pipefail
+          DEB_FILE="./dist/release/${LINUX_ARTIFACT}"
+          mkdir -p "${HOME}/.parto"
+          echo "preserve-user-data" > "${HOME}/.parto/ci_keep_me.txt"
+
+          dpkg-deb --info "${DEB_FILE}"
+          sudo apt-get install -y --no-install-recommends "${DEB_FILE}"
+
+          test -x /usr/bin/parto
+          test -x /opt/parto/parto
+          test -f /usr/share/applications/parto.desktop
+          test -f /usr/share/icons/hicolor/256x256/apps/parto.png
+          desktop-file-validate /usr/share/applications/parto.desktop
+          INSTALLED_VER="$(dpkg-query -W -f='${Version}' parto)"
+          INSTALLED_ARCH="$(dpkg-query -W -f='${Architecture}' parto)"
+          dpkg-query -W -f='${Package} ${Version} ${Architecture} ${Status}\n' parto
+          test "${INSTALLED_VER}" = "${APP_VERSION}"
+          test "${INSTALLED_ARCH}" = "amd64"
+
+          QT_QPA_PLATFORM=offscreen python3 packaging/scripts/run_smoke_test.py \
+            --executable /usr/bin/parto \
+            --expected-version "${APP_VERSION}" \
+            --report-out build/deb/smoke_report_installed.json
+
+          sudo apt-get remove -y parto
+          test ! -e /opt/parto/parto
+          test ! -e /usr/bin/parto
+          test -f "${HOME}/.parto/ci_keep_me.txt"
+          rm -f "${HOME}/.parto/ci_keep_me.txt"
+
+      - name: Upload Ubuntu DEB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ubuntu-deb
+          path: |
+            dist/release/${{ needs.verify-and-test.outputs.linux_artifact }}
+            dist/release/${{ needs.verify-and-test.outputs.linux_artifact }}.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload Linux smoke test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-smoke-reports
+          path: build/deb/smoke_report_*.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [verify-and-test, build-windows, build-ubuntu]
+    if: ${{ success() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download Windows installer artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-installer
+          path: release-assets
+
+      - name: Download Ubuntu DEB artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ubuntu-deb
+          path: release-assets
+
+      - name: Verify both platform installers and SHA-256 checksums
+        env:
+          WINDOWS_ARTIFACT: ${{ needs.verify-and-test.outputs.windows_artifact }}
+          LINUX_ARTIFACT: ${{ needs.verify-and-test.outputs.linux_artifact }}
+        run: |
+          set -euo pipefail
+          cd release-assets
+          ls -lh
+          test -f "${WINDOWS_ARTIFACT}"
+          test -f "${WINDOWS_ARTIFACT}.sha256"
+          test -f "${LINUX_ARTIFACT}"
+          test -f "${LINUX_ARTIFACT}.sha256"
+
+          sha256sum -c "${WINDOWS_ARTIFACT}.sha256"
+          sha256sum -c "${LINUX_ARTIFACT}.sha256"
+
+          sha256sum "${WINDOWS_ARTIFACT}" "${LINUX_ARTIFACT}" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release with both artifacts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.verify-and-test.outputs.tag }}
+          WINDOWS_ARTIFACT: ${{ needs.verify-and-test.outputs.windows_artifact }}
+          LINUX_ARTIFACT: ${{ needs.verify-and-test.outputs.linux_artifact }}
+        run: |
+          set -euo pipefail
+          cd release-assets
+          if gh release view "${RELEASE_TAG}" --repo "${GH_REPO}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" \
+              --repo "${GH_REPO}" \
+              "${WINDOWS_ARTIFACT}" \
+              "${LINUX_ARTIFACT}" \
+              SHA256SUMS.txt \
+              --clobber
+          else
+            gh release create "${RELEASE_TAG}" \
+              --repo "${GH_REPO}" \
+              "${WINDOWS_ARTIFACT}" \
+              "${LINUX_ARTIFACT}" \
+              SHA256SUMS.txt \
+              --title "Parto ${RELEASE_TAG}" \
+              --generate-notes \
+              --verify-tag
+          fi

@@ -9,12 +9,16 @@ Restricts file serving to prevent exposing source code, project files, or secret
 import http.server
 import json
 import os
+import re
 import socketserver
 import sys
 
 from parto import __version__ as PARTO_VERSION, __author__ as PARTO_AUTHOR
 
-PORT = int(os.environ.get("PORT", 3000))
+_DEFAULT_PORT = int(os.environ.get("DEFAULT_APP_PORT", "3000"))
+_NGINX_PORT = os.environ.get("NGINX_PORT")
+_ENV_PORT = os.environ.get("PORT")
+PORT = int(_ENV_PORT) if (_ENV_PORT and _ENV_PORT != _NGINX_PORT) else _DEFAULT_PORT
 HOST = "0.0.0.0"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -106,7 +110,9 @@ class SafePartoHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
         if os.path.isfile(index_file):
             with open(index_file, "r", encoding="utf-8") as f:
                 html = f.read()
-            rendered_html = html.replace("v0.3.1", f"v{PARTO_VERSION}").replace("Ali Kamrani (علی کامرانی)", PARTO_AUTHOR)
+            rendered_html = re.sub(r"\bv\d+\.\d+\.\d+\b", f"v{PARTO_VERSION}", html).replace(
+                "Ali Kamrani (علی کامرانی)", PARTO_AUTHOR
+            )
             self.wfile.write(rendered_html.encode("utf-8"))
             return
         html = """<!DOCTYPE html>
@@ -191,7 +197,7 @@ class SafePartoHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
     <div class="container">
         <div class="header">
             <h1>Parto (پرتو)</h1>
-            <span class="badge">v0.3.1 Desktop Image Editor</span>
+            <span class="badge">v0.0.0 Desktop Image Editor</span>
         </div>
         <p class="tagline">A fast, modern, and lightweight desktop image editor built with Python and PySide6.</p>
         <div class="author">
@@ -217,7 +223,9 @@ class SafePartoHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
     </div>
 </body>
 </html>"""
-        rendered_html = html.replace("v0.3.1", f"v{PARTO_VERSION}").replace("Ali Kamrani (علی کامرانی)", PARTO_AUTHOR)
+        rendered_html = re.sub(r"\bv\d+\.\d+\.\d+\b", f"v{PARTO_VERSION}", html).replace(
+            "Ali Kamrani (علی کامرانی)", PARTO_AUTHOR
+        )
         self.wfile.write(rendered_html.encode("utf-8"))
 
     def end_headers(self):
@@ -233,10 +241,14 @@ class SafePartoHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
         sys.stderr.write("%s - - [%s] %s\n" % (self.address_string(), self.log_date_time_string(), format % args))
 
 
+class _ReusableThreadingTCPServer(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
 def run_server():
-    socketserver.TCPServer.allow_reuse_address = True
-    with socketserver.ThreadingTCPServer((HOST, PORT), SafePartoHTTPRequestHandler) as httpd:
-        print(f"Parto Server running on http://{HOST}:{PORT}")
+    with _ReusableThreadingTCPServer((HOST, PORT), SafePartoHTTPRequestHandler) as httpd:
+        print(f"Parto Server running on http://{HOST}:{PORT}", flush=True)
         try:
             httpd.serve_forever()
         except KeyboardInterrupt:

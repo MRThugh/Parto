@@ -1,0 +1,17 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Parto
+Name[fa]=پرتو
+GenericName=Image Editor
+GenericName[fa]=ویرایشگر تصویر
+Comment=A fast, modern, and lightweight desktop image editor
+Comment[fa]=ویرایشگر تصویر سریع، مدرن و سبک برای دسکتاپ
+TryExec=/usr/bin/parto
+Exec=/usr/bin/parto
+Icon=parto
+Terminal=false
+Categories=Graphics;2DGraphics;RasterGraphics;
+Keywords=image;photo;editor;raster;paint;brush;layers;png;jpeg;webp;heic;پرتو;تصویر;ویرایشگر;
+StartupNotify=true
+StartupWMClass=parto
